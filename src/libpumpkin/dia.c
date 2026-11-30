@@ -372,8 +372,10 @@ void dia_set_graffiti_state(dia_t *dia, uint16_t state) {
 // Puts the input area on the screen again, for renderers that do not keep
 // the previous frame. The texture is current, so the area is not rebuilt
 // from its bitmaps: that would also erase a Graffiti stroke being drawn.
+// Its symbols are in the texture too and are not drawn again: drawing them
+// on every frame changed the Window Manager state while an app was drawing
+// and garbled its screen (Rally 1000's board came out black).
 void dia_refresh(dia_t *dia) {
-  dia->graffiti_dirty = 1;
   dia->redraw = 1;
 }
 
