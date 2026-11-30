@@ -2757,7 +2757,8 @@ static Boolean MainFormHandleEvent(EventPtr event) {
         FrmGetObjectBounds(frm, sclIndex, &data->sclBase);
         FrmSetDIAPolicyAttr(frm, frmDIAPolicyCustom);
         PINSetInputTriggerState(pinInputTriggerEnabled);
-        PINSetInputAreaState(pinInputAreaOpen);
+        // keep the input area as the user (or the start option) left it,
+        // the Launcher resizes to either state
       }
       launcherScan(data);
       resize(frm, data);
