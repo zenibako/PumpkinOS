@@ -35,6 +35,9 @@ pumpkin.start {
   density  = 144,
   mode     = 1,
   dia      = true,
+  -- start with the Graffiti area folded for a taller screen; the up/down
+  -- arrow opens it, and the last choice is remembered across restarts
+  dia_folded = true,
   fullscreen = true,
   fullrefresh = fullrefresh,
   depth    = 16,

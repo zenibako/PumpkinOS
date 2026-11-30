@@ -644,7 +644,7 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
           break;
         case ICON_UP_DOWN:
           if (dia->trigger) {
-            pumpkin_dia_set_state(!dia->state);
+            pumpkin_dia_user_set_state(!dia->state);
           }
           break;
       }

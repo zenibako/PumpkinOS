@@ -830,6 +830,11 @@ static int libsdl_video_setup(libsdl_window_t *window) {
 #endif
 
   SDL_SetRenderDrawBlendMode(window->renderer, SDL_BLENDMODE_BLEND);
+#if defined(ANDROID)
+  // E Ink: clear to white, so the letterbox strips around the scaled
+  // screen look like paper instead of solid black bars
+  SDL_SetRenderDrawColor(window->renderer, 0xff, 0xff, 0xff, 0xff);
+#endif
 
   SDL_RenderClear(window->renderer);
   SDL_RenderPresent(window->renderer);

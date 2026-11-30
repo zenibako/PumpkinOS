@@ -21,7 +21,7 @@ typedef struct {
   int pe;
   script_ref_t obj;
   int width, height, density, hdepth, depth, abgr, mono, xfactor, yfactor, rotate;
-  int software, fullscreen, fullrefresh, dia, taskbar, mode, osversion;
+  int software, fullscreen, fullrefresh, dia, diafolded, taskbar, mode, osversion;
   char launcher[MAX_STR];
   char driver[MAX_STR];
   window_provider_t *wp;
@@ -233,6 +233,9 @@ static int libos_action(void *arg) {
   pumpkin_set_mono(data->mono);
   pumpkin_set_abgr(data->abgr);
   pumpkin_set_mode(data->mode, data->dia, data->hdepth);
+  if (data->dia) {
+    pumpkin_dia_init_state(data->diafolded);
+  }
   pumpkin_set_spawner(thread_get_handle());
   pumpkin_set_fullrefresh(data->fullrefresh);
   pumpkin_set_obj(data->pe, data->obj);
@@ -261,7 +264,7 @@ static int libos_action(void *arg) {
 
 typedef enum {
   PARAM_WIDTH = 1, PARAM_HEIGHT, PARAM_DENSITY, PARAM_HDEPTH, PARAM_DEPTH, PARAM_ABGR, PARAM_XFACTOR, PARAM_YFACTOR, PARAM_ROTATE,
-  PARAM_FULLSCREEN, PARAM_DIA, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
+  PARAM_FULLSCREEN, PARAM_DIA, PARAM_DIAFOLDED, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
   PARAM_DRIVER, PARAM_LAUNCHER, PARAM_OSVERSION, PARAM_DEVICEID, PARAM_COMPANYID, PARAM_HOTSYNCID, PARAM_LOGTRAP, PARAM_LOGSCR,
   PARAM_IMMEDIATE, PARAM_OPENGL, PARAM_HACKS
 } param_id_t;
@@ -284,6 +287,7 @@ static param_t params[] = {
   { PARAM_ROTATE,       SCRIPT_ARG_INTEGER, "rotate"       },
   { PARAM_FULLSCREEN,   SCRIPT_ARG_BOOLEAN, "fullscreen"   },
   { PARAM_DIA,          SCRIPT_ARG_BOOLEAN, "dia"          },
+  { PARAM_DIAFOLDED,    SCRIPT_ARG_BOOLEAN, "dia_folded"   },
   { PARAM_TASKBAR,      SCRIPT_ARG_BOOLEAN, "taskbar"      },
   { PARAM_MODE,         SCRIPT_ARG_INTEGER, "mode"         },
   { PARAM_SOFTWARE,     SCRIPT_ARG_BOOLEAN, "software"     },
@@ -353,6 +357,7 @@ static int libos_start(int pe) {
             case PARAM_ROTATE:       data->rotate        = v.value.i; break;
             case PARAM_FULLSCREEN:   data->fullscreen    = v.value.i; break;
             case PARAM_DIA:          data->dia           = v.value.i; break;
+            case PARAM_DIAFOLDED:    data->diafolded     = v.value.i; break;
             case PARAM_TASKBAR:      data->taskbar       = v.value.i; break;
             case PARAM_MODE:         data->mode          = v.value.i; break;
             case PARAM_SOFTWARE:     data->software      = v.value.i; break;
