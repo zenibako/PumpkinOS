@@ -77,6 +77,10 @@ if [ ! -d "$SDL2" ]; then
   tar -xzf "$DEPS/SDL2-$SDL2_VERSION.tar.gz" -C "$DEPS"
 fi
 
+# liblsdl2.c includes <SDL2/SDL.h>, the source tree keeps the headers in include/
+mkdir -p "$SDL2/android-include"
+[ -e "$SDL2/android-include/SDL2" ] || ln -s ../include "$SDL2/android-include/SDL2"
+
 if [ ! -f "$SDL2/libs/$ABI/libSDL2.so" ]; then
   echo "Building SDL2 $SDL2_VERSION for $ABI"
   "$ANDROID_NDK_HOME/ndk-build" -C "$SDL2" -j4 \
