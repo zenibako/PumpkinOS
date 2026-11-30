@@ -5,3 +5,5 @@ local.properties
 app/src/main/jniLibs/
 app/src/main/assets/
 app/src/main/java/org/libsdl/
+!res/
+!gradle/wrapper/gradle-wrapper.jar
