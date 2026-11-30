@@ -56,6 +56,7 @@ struct dia_t {
   int graffiti_drawn;
   int stroke_dirty;
   int graffiti_dirty;
+  int redraw;
   int graffiti_state;
   int grail_state;
   int trigger, state;
@@ -368,9 +369,12 @@ void dia_set_graffiti_state(dia_t *dia, uint16_t state) {
   dia->graffiti_dirty = 1;
 }
 
+// Puts the input area on the screen again, for renderers that do not keep
+// the previous frame. The texture is current, so the area is not rebuilt
+// from its bitmaps: that would also erase a Graffiti stroke being drawn.
 void dia_refresh(dia_t *dia) {
   dia->graffiti_dirty = 1;
-  dia->first = 1;
+  dia->redraw = 1;
 }
 
 int dia_update(dia_t *dia) {
@@ -432,6 +436,16 @@ int dia_update(dia_t *dia) {
       dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, dia->graffiti_height - dia->taskbar_height, dia->width, dia->taskbar_height, 0, dia->height - dia->taskbar_height);
     }
     dia->first = 0;
+    dia->redraw = 0;
+    r = 1;
+
+  } else if (dia->redraw) {
+    if (dia->state) {
+      dia->wp->draw_texture(dia->w, dia->graffiti, 0, dia->height - dia->graffiti_height);
+    } else {
+      dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, dia->graffiti_height - dia->taskbar_height, dia->width, dia->taskbar_height, 0, dia->height - dia->taskbar_height);
+    }
+    dia->redraw = 0;
     r = 1;
   }
 

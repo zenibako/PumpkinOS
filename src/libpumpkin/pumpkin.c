@@ -4116,6 +4116,16 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
           *buttons = 0;
           ev = MSG_BUTTON;
           break;
+        case WINDOW_MOTION:
+          // Apps poll the pen (EvtGetPen), so motion is not forwarded to
+          // them, but a Graffiti stroke in the input area needs every point.
+          ev = 0;
+          if (pumpkin_module.dia) {
+            dia_stroke(pumpkin_module.dia,
+              pumpkin_module.wp->average ? calibrate_x(arg1, arg2) : arg1,
+              pumpkin_module.wp->average ? calibrate_y(arg1, arg2) : arg2);
+          }
+          break;
 /*
         case WINDOW_MOTION:
           ev = 0;
