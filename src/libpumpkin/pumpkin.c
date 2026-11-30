@@ -1188,6 +1188,7 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
 
   if (dia) {
     pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble);
+    dia_set_mono(pumpkin_module.dia, pumpkin_module.mono);
   }
 
   if (pumpkin_module.mode == 2) {

@@ -22,3 +22,5 @@ int dia_get_main_dimension(dia_t *dia, int *width, int *height);
 void dia_set_graffiti_state(dia_t *dia, uint16_t state);
 void dia_color(RGBColorType *fg, RGBColorType *bg);
 int dia_finish(dia_t *dia);
+
+void dia_set_mono(dia_t *dia, int mono);

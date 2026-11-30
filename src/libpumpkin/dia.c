@@ -11,6 +11,7 @@
 #include "dia.h"
 #include "debug.h"
 #include "xalloc.h"
+#include "rgb.h"
 
 #define DIA_WIDTH     160
 #define DIA_HEIGHT    272
@@ -61,6 +62,8 @@ struct dia_t {
   int dbl;
   uint32_t fg, bg;
   surface_t *surface;
+  surface_t *msurface; // 1-bit copy shown on E Ink (mono mode)
+  int mono;
   WinHandle graffiti_wh;
   WinHandle lower_wh;
   WinHandle upper_wh;
@@ -75,12 +78,53 @@ struct dia_t {
   RectangleType *bounds;
 };
 
+// Returns the pixels to upload to the input area texture. In mono mode
+// (E Ink) the area, drawn light on dark like a Palm T|X, is shown as
+// black on white with one bit per pixel: dark pixels become white and light
+// ones black. The source surface is left untouched, so a region can be
+// converted again after more is drawn on it.
+static uint8_t *dia_buffer(dia_t *dia, int x, int y, int w, int h) {
+  uint32_t black, white, c;
+  int i, j, red, green, blue, alpha, len;
+
+  if (!dia->mono || dia->msurface == NULL) {
+    return (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  }
+
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > dia->surface->width) w = dia->surface->width - x;
+  if (y + h > dia->surface->height) h = dia->surface->height - y;
+
+  black = dia->msurface->color_rgb(dia->msurface->data, 0x00, 0x00, 0x00, 0xff);
+  white = dia->msurface->color_rgb(dia->msurface->data, 0xff, 0xff, 0xff, 0xff);
+
+  for (i = 0; i < h; i++) {
+    for (j = 0; j < w; j++) {
+      c = dia->surface->getpixel(dia->surface->data, x + j, y + i);
+      dia->surface->rgb_color(dia->surface->data, c, &red, &green, &blue, &alpha);
+      dia->msurface->setpixel(dia->msurface->data, x + j, y + i, rgb2gray(red, green, blue) < 128 ? white : black);
+    }
+  }
+
+  return (uint8_t *)dia->msurface->getbuffer(dia->msurface->data, &len);
+}
+
+void dia_set_mono(dia_t *dia, int mono) {
+  if (dia) {
+    dia->mono = mono;
+    if (mono && dia->msurface == NULL) {
+      dia->msurface = surface_create(dia->width, dia->graffiti_height, dia->surface->encoding);
+    }
+    dia->first = 1;
+  }
+}
+
 static void update_area(dia_t *dia, RectangleType *r, UInt16 y0) {
   uint8_t *raw;
-  int len;
 
   BmpDrawSurface(WinGetBitmap(dia->wh), r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y, dia->surface, r->topLeft.x, r->topLeft.y, true, false);
-  raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  raw = dia_buffer(dia, r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y);
   dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y);
   dia->wp->draw_texture_rect(dia->w, dia->graffiti,
     r->topLeft.x, r->topLeft.y,
@@ -262,7 +306,7 @@ static void draw_symbol(dia_t *dia, int cond, int s, int i) {
   RectangleType rect;
   uint16_t fw, fh;
   uint8_t *raw;
-  int x, y, len;
+  int x, y;
 
   prev = WinSetDrawWindow(dia->wh);
   WinPushDrawState();
@@ -285,7 +329,7 @@ static void draw_symbol(dia_t *dia, int cond, int s, int i) {
 
   BmpDrawSurface(WinGetBitmap(dia->wh), x, y, fw, fh, dia->surface, x, y, true, false);
 
-  raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  raw = dia_buffer(dia, x, y, fw, fh);
   dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, x, y, fw, fh);
   dia->wp->draw_texture_rect(dia->w, dia->graffiti, x, y, fw, fh, x, dia->height - dia->graffiti_height + y);
 }
@@ -335,7 +379,7 @@ int dia_update(dia_t *dia) {
   UInt16 prev;
   WinHandle old;
   BitmapType *bmp;
-  int len, r = 0;
+  int r = 0;
 
   now = sys_get_clock();
 
@@ -378,7 +422,7 @@ int dia_update(dia_t *dia) {
 
     BmpDrawSurface(WinGetBitmap(dia->wh), 0, 0, dia->width, dia->graffiti_height, dia->surface, 0, 0, true, false);
 
-    raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+    raw = dia_buffer(dia, 0, 0, dia->width, dia->graffiti_height);
     dia->wp->update_texture(dia->w, dia->graffiti, raw);
     if (dia->state) {
       // show whole DIA
@@ -393,7 +437,7 @@ int dia_update(dia_t *dia) {
 
   if (dia->stroke_dirty) {
     if (dia->xmax > dia->xmin && dia->ymax > dia->ymin) {
-      raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+      raw = dia_buffer(dia, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1);
       dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1);
       dia->wp->draw_texture_rect(dia->w, dia->graffiti, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1, 0 + dia->xmin, dia->height - dia->graffiti_height + dia->ymin);
       dia->xmin = dia->width;
@@ -421,6 +465,7 @@ int dia_finish(dia_t *dia) {
     debug(DEBUG_INFO, "DIA", "finish DIA");
     if (dia->graffiti) dia->wp->destroy_texture(dia->w, dia->graffiti);
     if (dia->surface) surface_destroy(dia->surface);
+    if (dia->msurface) surface_destroy(dia->msurface);
 
     if (dia->lower_wh) WinDeleteWindow(dia->lower_wh, false);
     if (dia->upper_wh) WinDeleteWindow(dia->upper_wh, false);
@@ -713,15 +758,15 @@ int dia_get_trigger(dia_t *dia) {
 
 int dia_set_state(dia_t *dia, int state) {
   uint8_t *raw;
-  int len, r = -1;
+  int r = -1;
 
   if (dia) {
     if (dia->state != state) {
       dia->state = state;
       if (dia->state == 0) {
         // erase DIA (minus taskbar) with white
-        raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
         surface_rectangle(dia->surface, 0, 0, dia->width - 1, dia->graffiti_height - dia->taskbar_height - 1, 1, dia->bg);
+        raw = dia_buffer(dia, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height);
         dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height);
         dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height, 0, dia->height - dia->graffiti_height);
       }
@@ -811,7 +856,12 @@ void dia_draw_stroke(dia_t *dia, int x1, int y1, int x2, int y2, int alpha) {
   if (rx < 0) rx = -rx;
   if (ry < 0) ry = -ry;
 
-  c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0x00, 0x00, 0xff);
+  if (dia->mono) {
+    // mono mode inverts the area: a light stroke shows up black
+    c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0xff, 0xff, 0xff);
+  } else {
+    c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0x00, 0x00, 0xff);
+  }
   surface_line(dia->surface, dx+x1, y1, dx+x2, y2, c);
   if (rx > ry) {
     surface_line(dia->surface, dx+x1, y1-1, dx+x2, y2-1, c);
