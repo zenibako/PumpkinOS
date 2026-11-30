@@ -4,6 +4,7 @@
       palmos_PceSysTrap(sp, idx, trap);
       break;
     case sysTrapHwrGetROMToken:
+    case sysTrapHwrDelay:
       palmos_HwrSysTrap(sp, idx, trap);
       break;
     case sysTrapHostControl:
@@ -41,6 +42,7 @@
       palmos_FileSysTrap(sp, idx, trap);
       break;
     case sysTrapFtrPtrNew:
+    case sysTrapFtrPtrResize:
     case sysTrapFtrPtrFree:
     case sysTrapFtrUnregister:
     case sysTrapFtrGet:
@@ -460,6 +462,7 @@
     case sysTrapFrmCustomAlert:
     case sysTrapFrmCustomResponseAlert:
     case sysTrapFrmAlert:
+    case sysTrapFrmNewLabel:
     case sysTrapFrmNewBitmap:
     case sysTrapFrmNewGadget:
     case sysTrapFrmActiveState:
@@ -682,6 +685,7 @@
       break;
     case sysTrapAlmSetAlarm:
     case sysTrapAlmGetAlarm:
+    case sysTrapAlmEnableNotification:
       palmos_AlmSysTrap(sp, idx, trap);
       break;
     case sysTrapFldCopy:

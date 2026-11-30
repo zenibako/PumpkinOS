@@ -98,7 +98,7 @@ void pumpkin_registry_create(UInt32 creator) {
   pumpkin_reg_set(creator, regHeapID, &regHeap, sizeof(RegHeapType));
 }
 
-static int pumpkin_deploy_file_session(vfs_session_t *session, char *path) {
+static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data) {
   vfs_file_t *f;
   LocalID dbID;
   UInt32 type, creator;
@@ -113,7 +113,7 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path) {
       hsize = 78;
       if (size > hsize && size != 0xfffffffful) {
         vfs_seek(f, 0, 0);
-        if ((p = MemPtrNew(size)) != NULL) {
+        if ((p = sys_malloc(size)) != NULL) {
           if (vfs_read(f, p, hsize) == hsize) {
             sys_memset(name, 0, dmDBNameLength);
             sys_memcpy(name, p, dmDBNameLength - 1);
@@ -129,7 +129,7 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path) {
                 pumpkin_id2s(creator, screator);
                 debug(DEBUG_INFO, PUMPKINOS, "installing new version of \"%s\" type '%s' creator '%s' from \"%s\"", name, stype, screator, path);
 
-                if (DmCreateDatabaseFromImage(p) == errNone) {
+                if (DmCreateDatabaseFromImageEx(p, size) == errNone) {
                   if ((dbID = DmFindDatabase(0, name)) != 0) {
                     debug(DEBUG_INFO, PUMPKINOS, "installed \"%s\"", name);
                     if (type == sysFileTApplication) {
@@ -138,12 +138,14 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path) {
                     r = 0;
                   }
                 } else {
-                    debug(DEBUG_ERROR, PUMPKINOS, "error installing \"%s\"", name);
+                  debug(DEBUG_ERROR, PUMPKINOS, "error installing \"%s\"", name);
                 }
               }
+            } else {
+              debug(DEBUG_ERROR, PUMPKINOS, "empty name");
             }
           }
-          MemPtrFree(p);
+          sys_free(p);
         }
       }
       vfs_close(f);
@@ -190,7 +192,7 @@ int pumpkin_deploy_from_image(vfs_session_t *session, uint8_t *p, uint32_t size)
   return r;
 }
 
-int pumpkin_deploy_files_session(vfs_session_t *session, char *path) {
+int pumpkin_deploy_files_session(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data) {
   vfs_dir_t *dir;
   vfs_ent_t *ent;
   char *ext, buf[VFS_PATH];
@@ -206,7 +208,8 @@ int pumpkin_deploy_files_session(vfs_session_t *session, char *path) {
         sys_memset(buf, 0, sizeof(buf));
         sys_snprintf(buf, sizeof(buf)-1, "%s/%s", path, ent->name);
         if (!sys_strcasecmp(ext, "prc") || !sys_strcasecmp(ext, "pdb") || !sys_strcasecmp(ext, "pqa")) {
-          rr = pumpkin_deploy_file_session(session, buf);
+          if (callback) callback(data, ent->name);
+          rr = pumpkin_deploy_file_session(session, buf, callback, data);
           vfs_unlink(session, buf);
           if (rr == 0) {
             r++;

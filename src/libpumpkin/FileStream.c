@@ -191,7 +191,7 @@ Int32 FileReadLow(FileHand stream, void *baseP, Int32 offset, Boolean dataStoreB
     f = (FileType *)stream;
 
     // XXX ignores offset e dataStoreBased
-    r = StoFileRead(f->dbRef, baseP, objSize*numObj);
+    r = numObj ? StoFileRead(f->dbRef, baseP, objSize*numObj) : 0;
 
     if (r == -1) {
       if (errP) *errP = DmGetLastErr();
@@ -280,6 +280,27 @@ Err FileTruncate(FileHand stream, Int32 newSize) {
 }
 
 Err FileControl(FileOpEnum op, FileHand stream, void *valueP, Int32 *valueLenP) {
-  debug(DEBUG_ERROR, PALMOS_MODULE, "FileControl not implemented");
-  return 0;
+  FileType *f;
+  Err err = fileErrIOError;
+
+  if (stream && valueP) {
+    f = (FileType *)stream;
+
+    switch (op) {
+      case fileOpNone:
+        err = errNone;
+        break;
+      case fileOpGetOpenDbRef: {
+        DmOpenRef *dbRef = (DmOpenRef *)valueP;
+        *dbRef = f->dbRef;
+        err = errNone;
+        }
+        break;
+      default:
+        debug(DEBUG_ERROR, PALMOS_MODULE, "FileControl op %d not implemented", op);
+        break;
+    }
+  }
+
+  return err;
 }

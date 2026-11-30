@@ -256,6 +256,20 @@ void HRWinEraseChars(UInt16 refNum, const Char *chars, Int16 len, Coord x, Coord
 }
 
 void HRWinEraseLine(UInt16 refNum, Coord x1, Coord y1, Coord x2, Coord y2) {
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt16 prevCoordSys;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      WinEraseLine(x1, y1, x2, y2);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      WinEraseLine(x1, y1, x2, y2); 
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  } 
 }
 
 void HRWinErasePixel(UInt16 refNum, Coord x, Coord y) {
@@ -319,13 +333,43 @@ void HRWinGetClip(UInt16 refNum, RectangleType *rP) {
 }
 
 void HRWinGetDisplayExtent(UInt16 refNum, Coord *extentX, Coord *extentY) {
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt16 prevCoordSys;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      WinGetDisplayExtent(extentX, extentY);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      WinGetDisplayExtent(extentX, extentY);
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  }
 }
 
 void HRWinGetFramesRectangle(UInt16 refNum, FrameType frame, RectangleType *rP, RectangleType *obscuredRectP) {
 }
 
 IndexedColorType HRWinGetPixel(UInt16 refNum, Coord x, Coord y) {
-  return 0;
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt16 prevCoordSys;
+  IndexedColorType color = 0;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      color = WinGetPixel(x, y);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      color = WinGetPixel(x, y);
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  }
+
+  return color;
 }
 
 void HRWinGetWindowBounds(UInt16 refNum, RectangleType *rP) {
@@ -361,6 +405,20 @@ void HRWinInvertPixel(UInt16 refNum, Coord x, Coord y) {
 }
 
 void HRWinInvertRectangle(UInt16 refNum, RectangleType *rP, UInt16 cornerDiam) {
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt16 prevCoordSys;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      WinInvertRectangle(rP, cornerDiam);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      WinInvertRectangle(rP, cornerDiam);
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  }
 }
 
 void HRWinInvertRectangleFrame(UInt16 refNum, FrameType frame, RectangleType *rP) {
@@ -381,6 +439,23 @@ void HRWinInvertRectangleFrame(UInt16 refNum, FrameType frame, RectangleType *rP
 }
 
 void HRWinPaintBitmap(UInt16 refNum, BitmapType *bitmapP, Coord x, Coord y) {
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt32 oldScalingMode;
+  UInt16 prevCoordSys;
+  
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      oldScalingMode = WinSetScalingMode(kBitmapScalingOff);
+      WinPaintBitmap(bitmapP, x, y);
+      WinSetScalingMode(oldScalingMode);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      WinPaintBitmap(bitmapP, x, y);
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  }
 }
 
 void HRWinPaintChar(UInt16 refNum, WChar theChar, Coord x, Coord y) {
@@ -416,6 +491,20 @@ void HRWinPaintPixels(UInt16 refNum, UInt16 numPoints, PointType pts[]) {
 }
 
 void HRWinPaintRectangle(UInt16 refNum, RectangleType *rP, UInt16 cornerDiam) {
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  UInt16 prevCoordSys;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    if (module->hrmode) {
+      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
+      WinPaintRectangle(rP, cornerDiam);
+      WinSetCoordinateSystem(prevCoordSys);
+    } else {
+      WinPaintRectangle(rP, cornerDiam);
+    }
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module); 
+  }
 }
 
 void HRWinPaintRectangleFrame(UInt16 refNum, FrameType frame, RectangleType *rP) {
@@ -548,7 +637,16 @@ HRFontID HRFntGetFont(UInt16 refNum) {
 }
 
 HRFontID HRFntSetFont(UInt16 refNum, HRFontID font) {
-  return 0;
+  sony_lib_t *module = (sony_lib_t *)pumpkin_get_local_storage(sonylib_key);
+  HRFontID old = 0;
+
+  if (refNum == SonyHRLibRefNum && module) {
+    old = FntSetFont(font); // XXX
+  } else {
+    debug(DEBUG_ERROR, "SonyHR", "invalid refNum %u or module %p is null", refNum, module);
+  }
+
+  return old;
 }
 
 HRFontID HRFontSelect(UInt16 refNum, HRFontID font) {

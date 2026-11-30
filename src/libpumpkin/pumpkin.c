@@ -1,6 +1,7 @@
 #include <PalmOS.h>
 #include <UIResourcesPrv.h>
 #include <VFSMgr.h>
+#include <palmOneNavigator.h>
 
 #include "sys.h"
 #include "script.h"
@@ -57,6 +58,7 @@
 #define VFS_CARD      "/app_card/"
 #define VFS_INSTALL   "/app_install/"
 
+#define MAIN_HEAP_SIZE (64*1024*1024)
 #define HEAP_SIZE (8*1024*1024)
 #define SMALL_HEAP_SIZE (128*1024)
 #if defined(FILC)
@@ -109,6 +111,7 @@ typedef struct {
   int enableSound;
   int heapSize;
   int heapAlign;
+  uint16_t locale;
   UInt32 creator;
 } launch_data_t;
 
@@ -118,6 +121,7 @@ typedef struct {
   int removed;
   int paused;
   int reserved;
+  int finish;
   int screen_ptr;
   int dx, dy;
   int width, height;
@@ -141,19 +145,24 @@ typedef struct {
   UInt32 creator;
   uint32_t (*pilot_main)(uint16_t code, void *param, uint16_t flags);
   uint32_t paramBlockSize;
+  DmOpenRef dbRef;
   DmOpenRef bootRef;
+  uint16_t locale;
   language_t *lang;
+  uint32_t flags;
   ErrJumpBuf jmpbuf;
   char *serial[MAX_SERIAL];
   syslib_t syslibs[BASE_SYSLIBS];
   int num_syslibs;
   uint32_t taskId;
   void *exception;
+  uint8_t *trapsBase;
   uint64_t evtTimeoutLast;
   uint32_t evtTimeoutCount;
   Boolean evtTimeoutWarning;
   Err lastErr;
   heap_t *heap;
+  uint32_t heapUsed, heapSize;
   int num_notifs;
   SysNotifyParamType notify[MAX_NOTIF_QUEUE]; // for SysNotifyBroadcastDeferred
   int enableSound;
@@ -380,7 +389,13 @@ void pumpkin_test_exception(int fatal) {
   debug(DEBUG_ERROR, PUMPKINOS, "pumpkin_test_exception should not be here!");
 }
 
-#define ptr2offset(p) ((p) ? (uint32_t)((uint8_t *)(p) - ram) : 0)
+void pumpkin_heap_margin(uint32_t margin) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+
+  if (task) {
+    heap_margin(task->heap, margin);
+  }
+}
 
 void *pumpkin_heap_alloc(uint32_t size, char *tag) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
@@ -388,8 +403,8 @@ void *pumpkin_heap_alloc(uint32_t size, char *tag) {
   void *p;
 
   p = heap_alloc(task ? task->heap : pumpkin_module.heap, size);
-  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_alloc %s %u : 0x%08X", tag, size, ptr2offset(p));
-  debug(DEBUG_TRACE, "logmem", "alloc heap %s %u %u", tag, ptr2offset(p), size);
+  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_alloc %s %u : 0x%08X", tag, size, ptr2addr(ram, p));
+  debug(DEBUG_TRACE, "logmem", "alloc heap %s %u %u", tag, ptr2addr(ram, p), size);
   if (p) {
     sys_memset(p, 0, size);
   }
@@ -405,8 +420,8 @@ void *pumpkin_heap_realloc(void *p, uint32_t size, char *tag) {
   if (p) {
     q = size ? heap_realloc(task ? task->heap : pumpkin_module.heap, p, size) : NULL;
   }
-  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_realloc %s %u 0x%08X : 0x%08X", tag, size, ptr2offset(p), ptr2offset(q));
-  debug(DEBUG_TRACE, "logmem", "realloc heap %s %u %u %u", tag, ptr2offset(p), ptr2offset(q), size);
+  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_realloc %s %u 0x%08X : 0x%08X", tag, size, ptr2addr(ram, p), ptr2addr(ram, q));
+  debug(DEBUG_TRACE, "logmem", "realloc heap %s %u %u %u", tag, ptr2addr(ram, p), ptr2addr(ram, q), size);
 
   return q;
 }
@@ -415,8 +430,8 @@ void pumpkin_heap_free(void *p, char *tag) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   uint8_t *ram = pumpkin_heap_base();
 
-  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_free %s 0x%08X", tag, ptr2offset(p));
-  debug(DEBUG_TRACE, "logmem", "free heap %s %u", tag, ptr2offset(p));
+  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_free %s 0x%08X", tag, ptr2addr(ram, p));
+  debug(DEBUG_TRACE, "logmem", "free heap %s %u", tag, ptr2addr(ram, p));
   if (p) {
     heap_free(task ? task->heap : pumpkin_module.heap, p);
   }
@@ -430,7 +445,7 @@ void *pumpkin_heap_dup(void *p, uint32_t size, char *tag) {
     q = pumpkin_heap_alloc(size, tag);
     if (q) sys_memcpy(q, p, size);
   }
-  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_dup %s %u 0x%08X : 0x%08X", tag, size, ptr2offset(p), ptr2offset(q));
+  debug(DEBUG_TRACE, "Heap", "pumpkin_heap_dup %s %u 0x%08X : 0x%08X", tag, size, ptr2addr(ram, p), ptr2addr(ram, q));
 
   return q;
 }
@@ -689,7 +704,7 @@ int pumpkin_global_init(script_engine_t *engine, window_provider_t *wp, audio_pr
   pumpkin_remove_locks(pumpkin_module.session, APP_STORAGE);
 
   pumpkin_module.dbid_last = MAX_DBIDS - 1;
-  pumpkin_module.heap = heap_init(NULL, HEAP_SIZE*8, SMALL_HEAP_SIZE, HEAP_ALIGN, wp);
+  pumpkin_module.heap = heap_init(NULL, MAIN_HEAP_SIZE, SMALL_HEAP_SIZE, HEAP_ALIGN, wp);
   StoInit(APP_STORAGE, pumpkin_module.fs_mutex);
   //pumpkin_module.dm = DataMgrInit("/app_data/");
   //DataMgrInitModule(pumpkin_module.dm);
@@ -742,9 +757,9 @@ logtrap_def *logtrap_get_def(void) {
   return &pumpkin_module.ltdef;
 }
 
-void pumpkin_deploy_files(char *path) {
+void pumpkin_deploy_files(char *path, void (*callback)(void *data, char *msg), void *data) {
   if (mutex_lock(pumpkin_module.fs_mutex) == 0) {
-    pumpkin_deploy_files_session(pumpkin_module.session, path);
+    pumpkin_deploy_files_session(pumpkin_module.session, path, callback, data);
     mutex_unlock(pumpkin_module.fs_mutex);
   }
 }
@@ -798,7 +813,7 @@ int pumpkin_get_spawner(void) {
   return pumpkin_module.spawner;
 }
 
-static int drop_get_name(char *src, char *dst, int max) {
+static int drop_get_name(char *src, char *dst, int max, int level, char *dstdir) {
   int len, i;
 
   if (!src) return -1;
@@ -812,56 +827,132 @@ static int drop_get_name(char *src, char *dst, int max) {
 
   for (;;) {
     if (i == 0) break;
-    if (src[i] == FILE_SEP) break;
+    if (src[i] == FILE_SEP) level--;
+    if (level == 0) break;
     i--;
   }
 
   if (src[i] != FILE_SEP) return -1;
 
-  sys_snprintf(dst, max, "%s%s%s", pumpkin_module.mount, &VFS_INSTALL[1], &src[i+1]);
+  sys_snprintf(dst, max, "%s%s%s", pumpkin_module.mount, dstdir, &src[i+1]);
+  for (i = 0; dst[i]; i++) {
+    if (dst[i] < 32 || dst[i] > 126) return -1;
+    // always convert from '\' to '/', regardless of what FILE_SEP is
+    if (dst[i] == '\\') dst[i] = '/';
+  }
+
   return 0;
+}
+
+static int copy_file(char *src, char *dst) {
+  int nr, nw, rfd, wfd;
+  uint8_t *buf;
+  int r = -1;
+
+  if ((rfd = sys_open(src, SYS_READ)) != -1) {
+    // overwrite destination file
+    if ((wfd = sys_create(dst, SYS_WRITE | SYS_TRUNC, 0644)) != -1) {
+      if ((buf = (uint8_t *)sys_malloc(65536)) != NULL) {
+        for (;;) {
+          nr = sys_read(rfd, buf, 65536);
+          if (nr <= 0) break;
+          nw = sys_write(wfd, buf, nr);
+          if (nw != nr) {
+            nr = -1;
+            break;
+          }
+        }
+        r = (nr == 0) ? 0 : -1;
+        sys_free(buf);
+      }
+      sys_close(wfd);
+    }
+    sys_close(rfd);
+  }
+
+  return r;
+}
+
+static void drop_copy(char *file, int level) {
+  sys_dir_t *dir;
+  sys_stat_t st;
+  char name[256], *d, *e;
+  int len;
+
+  if (sys_stat(file, &st) == 0) {
+    if (st.mode & SYS_IFREG) {
+      if (drop_get_name(file, name, sizeof(name)-1, level, &VFS_CARD[1]) == 0) {
+        debug(DEBUG_INFO, PUMPKINOS, "writing \"%s\"", name);
+        if (copy_file(file, name) != 0) {
+          debug(DEBUG_ERROR, PUMPKINOS, "copy \"%s\" failed", file);
+        }
+      } else {
+        debug(DEBUG_ERROR, PUMPKINOS, "invalid name \"%s\"", file);
+      }
+    } else if (st.mode & SYS_IFDIR) {
+      if (drop_get_name(file, name, sizeof(name)-1, level, &VFS_CARD[1]) == 0) {
+        sys_mkdir(name); // do not fail if directory exists
+        len = sys_strlen(file);
+        if ((d = sys_calloc(len+2, 1)) != NULL) {
+          sys_strncpy(d, file, len);
+          d[len] = FILE_SEP;
+          d[len+1] = 0;
+          if ((dir = sys_opendir(d)) != NULL) {
+            for (;;) {
+              if (sys_readdir(dir, name, sizeof(name)-1) != 0) break;
+              if (!sys_strcmp(name, ".")) continue;
+              if (!sys_strcmp(name, "..")) continue;
+              if ((e = sys_calloc(len + 1 + sys_strlen(name) + 1, 1)) != NULL) {
+                sys_strcpy(e, d);
+                sys_strcat(e, name);
+                debug(DEBUG_INFO, PUMPKINOS, "copying \"%s\"", e);
+                // recurse into subdirectory
+                drop_copy(e, level+1);
+                sys_free(e);
+              }
+            }
+            sys_closedir(dir);
+          }
+          sys_free(d);
+        }
+      } else {
+        debug(DEBUG_ERROR, PUMPKINOS, "invalid name \"%s\"", file);
+      }
+    }
+  }
 }
 
 static void drop_deploy(char *file, void *data) {
   client_request_t creq;
-  uint8_t *buf;
+  sys_stat_t st;
   char name[256];
-  int nr, nw, rfd, wfd = 0;
-  int r = 0;
 
-  debug(DEBUG_INFO, PUMPKINOS, "reading \"%s\"", file);
-  if (pumpkin_module.mount && drop_get_name(file, name, sizeof(name)-1) == 0) {
-    debug(DEBUG_INFO, PUMPKINOS, "writing \"%s\"", name);
-    if ((rfd = sys_open(file, SYS_READ)) != -1) {
-      if ((wfd = sys_create(name, SYS_WRITE | SYS_TRUNC, 0644)) != -1) {
-        if ((buf = (uint8_t *)sys_malloc(65536)) != NULL) {
-          for (;;) {
-            nr = sys_read(rfd, buf, 65536);
-            if (nr <= 0) break;
-            nw = sys_write(wfd, buf, nr);
-            if (nw != nr) {
-              nr = -1;
-              break;
-            }
+  if (pumpkin_module.mount) {
+    if (sys_stat(file, &st) == 0) {
+      if (st.mode & SYS_IFREG) {
+        // dropped file is a regular file: copy it to vfs/app_install and send MSG_DEPLOY
+        // so that the file is deployed (this will fail if the file is not a PRC or a PDB)
+        debug(DEBUG_INFO, PUMPKINOS, "received file \"%s\"", file);
+        if (drop_get_name(file, name, sizeof(name)-1, 1, &VFS_INSTALL[1]) == 0) {
+          debug(DEBUG_INFO, PUMPKINOS, "writing \"%s\"", name);
+          if (copy_file(file, name) == 0) {
+            debug(DEBUG_TRACE, PUMPKINOS, "send MSG_DEPLOY");
+            sys_memset(&creq, 0, sizeof(client_request_t));
+            creq.type = MSG_DEPLOY;
+            thread_client_write(pumpkin_get_spawner(), (uint8_t *)&creq, sizeof(client_request_t));
+          } else {
+            debug(DEBUG_ERROR, PUMPKINOS, "deploy \"%s\" failed", file);
           }
-          r = (nr == 0);
-          sys_free(buf);
-        }
-        sys_close(wfd);
-      }
-      sys_close(rfd);
-    }
-  } else {
-    debug(DEBUG_ERROR, PUMPKINOS, "invalid name \"%s\"", file);
-  }
 
-  if (r) {
-    debug(DEBUG_TRACE, PUMPKINOS, "send MSG_DEPLOY");
-    sys_memset(&creq, 0, sizeof(client_request_t));
-    creq.type = MSG_DEPLOY;
-    thread_client_write(pumpkin_get_spawner(), (uint8_t *)&creq, sizeof(client_request_t));
-  } else {
-    debug(DEBUG_ERROR, PUMPKINOS, "deploy \"%s\" failed", file);
+        } else {
+          debug(DEBUG_ERROR, PUMPKINOS, "invalid name \"%s\"", file);
+        }
+      } else if (st.mode & SYS_IFDIR) {
+        // dropped file is a directory: recursively copy the directory to vfs/app_card
+        debug(DEBUG_INFO, PUMPKINOS, "received directory \"%s\"", file);
+        drop_copy(file, 1);
+      }
+    }
   }
 }
 
@@ -1567,7 +1658,7 @@ int pumpkin_global_finish(void) {
       }
       for (id = 0; id < 0x1000; id++) {
         if (pumpkin_module.trapCode[id]) {
-          DmNewResourceEx(dbRef, 'trap', id, pumpkin_module.trapSize[id], pumpkin_module.trapCode[id]);
+          DmNewResourceEx(dbRef, 'trap', id, pumpkin_module.trapSize[id], pumpkin_module.trapCode[id], false);
           sys_free(pumpkin_module.trapCode[id]);
           pumpkin_module.trapCode[id] = NULL;
           pumpkin_module.trapSize[id] = 0;
@@ -1613,14 +1704,20 @@ static void task_destructor(void *p) {
   }
 }
 
-int pumpkin_ps(int (*ps_callback)(int i, uint32_t id, char *name, int m68k, void *data), void *data) {
+int pumpkin_ps(int (*ps_callback)(int i, uint32_t id, char *name, int m68k, uint32_t heapUsed, uint32_t heapSize, void *data), void *data) {
+  uint32_t used, size;
   int i, r = -1;
 
   if (ps_callback) {
     if (mutex_lock(mutex) == 0) {
-      for (i = 0; i < MAX_TASKS; i++) {
-        if (pumpkin_module.tasks[i].active) {
-          if (ps_callback(i, pumpkin_module.tasks[i].taskId, pumpkin_module.tasks[i].name, pumpkin_module.tasks[i].m68k, data) != 0) break;
+      heap_usage(pumpkin_module.heap, &used, &size);
+      if (ps_callback(0, 0, "MAIN", 0, used, size, data) == 0) {
+        for (i = 0; i < MAX_TASKS; i++) {
+          if (pumpkin_module.tasks[i].active) {
+            if (ps_callback(i+1, pumpkin_module.tasks[i].taskId, pumpkin_module.tasks[i].name, pumpkin_module.tasks[i].m68k,
+               pumpkin_module.tasks[i].heapUsed, pumpkin_module.tasks[i].heapSize, data) != 0)
+              break;
+          }
         }
       }
       mutex_unlock(mutex);
@@ -1634,11 +1731,31 @@ int pumpkin_ps(int (*ps_callback)(int i, uint32_t id, char *name, int m68k, void
 int pumpkin_kill(uint32_t tid) {
   int i, r = -1;
 
+  if (tid > 1 && !pumpkin_is_m68k()) {
+    if (mutex_lock(mutex) == 0) {
+      for (i = 0; i < MAX_TASKS; i++) {
+        if (pumpkin_module.tasks[i].active && tid == pumpkin_module.tasks[i].taskId) {
+          pumpkin_module.tasks[i].finish = 1;
+          thread_end(TAG_APP, pumpkin_module.tasks[i].handle);
+          r = 0;
+          break;
+        }
+      }
+      mutex_unlock(mutex);
+    }
+  }
+
+  return r;
+}
+
+int pumpkin_killed(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  int i, r = 0;
+
   if (mutex_lock(mutex) == 0) {
     for (i = 0; i < MAX_TASKS; i++) {
-      if (pumpkin_module.tasks[i].active && tid == pumpkin_module.tasks[i].taskId) {
-        thread_end(TAG_APP, pumpkin_module.tasks[i].handle);
-        r = 0;
+      if (pumpkin_module.tasks[i].active && pumpkin_module.tasks[i].taskId == task->taskId) {
+        r = pumpkin_module.tasks[i].finish;
         break;
       }
     }
@@ -1676,6 +1793,7 @@ static int pumpkin_pilotmain(char *name, PilotMainF pilotMain, uint16_t code, la
         oldCreator = task->creator;
         task->dbID = dbID;
         task->creator = creator;
+        task->dbRef = dbRef;
 
         callNormal = true;
 
@@ -1920,7 +2038,7 @@ static void pumpkin_init_midi(void) {
           if ((p = MemHandleLock(h)) != NULL) {
             size = MemHandleSize(h);
             at = 0xFFFF;
-            DmNewRecordEx(dbRef, &at, size, p, 0, 0, false);
+            DmNewRecordEx(dbRef, &at, size, p, 0, 0, false, false);
             debug(DEBUG_INFO, PUMPKINOS, "adding MIDI sound %u at %u", id, at);
             MemHandleUnlock(h);
           }
@@ -1964,16 +2082,18 @@ static void pumpkin_init_icon(void) {
   }
 }
 
-static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32_t creator, char *name, int width, int height, int enableSound, int heapSize, int heapAlign, int x, int y) {
+static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32_t creator, char *name, int width, int height, int enableSound, int heapSize, int heapAlign, uint16_t localeIndex, int x, int y) {
   pumpkin_task_t *task;
   task_screen_t *screen;
   PumpkinPreferencesType prefs;
   RegDisplayType *regDisplay;
   RegOsType *regOS;
+  RegFlagsType *regFlags;
   LocalID dbID;
   UInt32 language, regSize;
   UInt16 size;
   Boolean littleEndian;
+  LmLocaleType locale;
   char screator[8];
   char buf[32];
   uint16_t u16;
@@ -2032,6 +2152,7 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   pumpkin_module.tasks[i].creator = creator;
   pumpkin_module.tasks[i].task_index = i;
   pumpkin_module.tasks[i].active = 1;
+  pumpkin_module.tasks[i].finish = 0;
   pumpkin_module.tasks[i].reserved = 0;
   pumpkin_module.tasks[i].screen_ptr = ptr;
   pumpkin_module.tasks[i].width = width;
@@ -2062,7 +2183,7 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   task->enableSound = enableSound;
   sys_strncpy(task->name, name, dmDBNameLength-1);
 
-  if (task->creator == pumpkin_get_id_option("logscr")) {
+  if (task->creator && task->creator == pumpkin_get_id_option("logscr")) {
     sys_snprintf(buf, sizeof(buf)-1, "%08X.scr", creator);
     if ((task->logscr = sys_create(buf, SYS_WRITE, 0644)) != -1) {
       debug(DEBUG_INFO, "logscr", "writing logscr to \"%s\"", buf);
@@ -2088,6 +2209,15 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   }
   task->exception = pumpkin_heap_alloc(sizeof(void *), "Exception");
 
+  // this memory region represents virtual trap address for applications
+  // that retrieve a trap address via SysGetTrapAddress() and call
+  // that address directly.
+  task->trapsBase = pumpkin_heap_alloc(TRAPS_SIZE, "trapsBase");
+  for (j = 0; j < TRAPS_SIZE; j += 2) {
+    // a RTS instruction is placed on every trap addresse
+    put2b(0x4E75, task->trapsBase, j);
+  }
+
   for (j = 0; j < pumpkin_module.num_serial; j++) {
     task->serial[j] = pumpkin_heap_alloc(sys_strlen(pumpkin_module.serial[j].descr) + 1, "serial_descr");
     if (task->serial[j]) sys_strcpy(task->serial[j], pumpkin_module.serial[j].descr);
@@ -2099,7 +2229,19 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   pumpkin_module.tasks[i].bootRef = DmOpenDatabase(0, dbID, dmModeReadOnly);
 
   language = PrefGetPreference(prefLanguage);
+  if (localeIndex != 0xffff) {
+    if (LmGetLocaleSetting(localeIndex, lmChoiceLocale, &locale, sizeof(LmLocaleType)) == errNone) {
+      language = locale.language;
+      debug(DEBUG_INFO, PUMPKINOS, "overriding locale=%d language=%d for \"%s\"", localeIndex, language, name);
+    }
+  }
   task->lang = LanguageInit(language);
+  task->locale = localeIndex;
+
+  if ((regFlags = pumpkin_reg_get(creator, regFlagsID, &regSize)) != NULL) {
+    task->flags = regFlags->flags;
+    MemPtrFree(regFlags);
+  }
 
   if ((regOS = pumpkin_reg_get(creator, regOsID, &regSize)) != NULL) {
     task->osversion = regOS->version;
@@ -2212,7 +2354,7 @@ static int pumpkin_local_finish(UInt32 creator) {
 
   if (task->lang) LanguageFinish(task->lang);
 
-  if (pumpkin_module.wm) {
+  if (pumpkin_module.wm && pumpkin_module.mode == 0) {
     if (creator) {
       if (wman_xy(pumpkin_module.wm, pumpkin_module.tasks[task->task_index].taskId, &x, &y) == 0) {
         regPos.x = x;
@@ -2251,6 +2393,7 @@ static int pumpkin_local_finish(UInt32 creator) {
 
   ptr_free(task->screen_ptr, TAG_SCREEN);
   pumpkin_heap_free(task->exception, "Exception");
+  pumpkin_heap_free(task->trapsBase, "trapsBase");
 
   SelTimeFinishModule();
   SndFinishModule();
@@ -2374,7 +2517,7 @@ int pumpkin_launcher(char *name, int width, int height) {
 
   texture = pumpkin_module.wp->create_texture(pumpkin_module.w, width, height);
 
-  if (pumpkin_local_init(0, 0, texture, 0, name, width, height, 0, 0, 0, 0, 0) == 0) {
+  if (pumpkin_local_init(0, 0, texture, 0, name, width, height, 0, 0, 0, 0, 0, 0) == 0) {
     dbID = DmFindDatabase(0, name);
     DmDatabaseInfo(0, dbID, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &creator);
 
@@ -2424,7 +2567,7 @@ static int pumpkin_launch_action(void *arg) {
   thread_set_name(name);
 
   if (pumpkin_local_init(data->index, data->taskId, data->texture, data->creator, data->request.name, data->width, data->height,
-        data->enableSound, data->heapSize, data->heapAlign, data->x, data->y) == 0) {
+        data->enableSound, data->heapSize, data->heapAlign, data->locale, data->x, data->y) == 0) {
     task = (pumpkin_task_t *)thread_get(task_key);
     if (ErrSetJump(task->jmpbuf) != 0) {
       debug(DEBUG_ERROR, PUMPKINOS, "ErrSetJump not zero");
@@ -2527,6 +2670,7 @@ int pumpkin_launch(launch_request_t *request) {
   RegPositionType *regPos;
   RegDimensionType *regDim;
   RegHeapType *regHeap;
+  RegLocaleType *regLocale;
   RegRunFlagsType *regRunFlags;
   UInt32 type, creator, regSize;
   launch_data_t *data;
@@ -2623,7 +2767,17 @@ int pumpkin_launch(launch_request_t *request) {
           debug(DEBUG_INFO, PUMPKINOS, "using position %d,%d from registry for %s", data->x, data->y, request->name);
           MemPtrFree(regPos);
         }
+      }
 
+      if ((regRunFlags = pumpkin_reg_get(creator, regRunFlagsID, &regSize)) != NULL) {
+        data->enableSound = (regRunFlags->flags & regRunFlagSound) == regRunFlagSound;
+        debug(DEBUG_INFO, PUMPKINOS, "using sound %d from registry for %s", data->enableSound, request->name);
+        MemPtrFree(regRunFlags);
+      }
+
+      pumpkin_reg_import(creator);
+
+      if (pumpkin_module.mode == 0) {
         if ((regDim = pumpkin_reg_get(creator, regDimensionID, &regSize)) != NULL) {
           data->width = regDim->width;
           data->height = regDim->height;
@@ -2637,14 +2791,6 @@ int pumpkin_launch(launch_request_t *request) {
         data->height = pumpkin_module.height;
       }
 
-      if ((regRunFlags = pumpkin_reg_get(creator, regRunFlagsID, &regSize)) != NULL) {
-        data->enableSound = (regRunFlags->flags & regRunFlagSound) == regRunFlagSound;
-        debug(DEBUG_INFO, PUMPKINOS, "using sound %d from registry for %s", data->enableSound, request->name);
-        MemPtrFree(regRunFlags);
-      }
-
-      pumpkin_reg_import(creator);
-
       if ((regHeap = pumpkin_reg_get(creator, regHeapID, &regSize)) != NULL) {
         if (regHeap->heapSize) {
           debug(DEBUG_INFO, PUMPKINOS, "using heap size %u MB (align %u) from registry for %s", regHeap->heapSize, regHeap->heapAlign, request->name);
@@ -2652,6 +2798,13 @@ int pumpkin_launch(launch_request_t *request) {
           data->heapAlign = regHeap->heapAlign;
         }
         MemPtrFree(regHeap);
+      }
+
+      if ((regLocale = pumpkin_reg_get(creator, regLocaleID, &regSize)) != NULL) {
+        data->locale = regLocale->locale;
+        MemPtrFree(regLocale);
+      } else {
+        data->locale = 0xffff;
       }
 
       data->index = index;
@@ -3294,16 +3447,17 @@ int pumpkin_must_finish(void) {
 // Handspring (keyBitRockerCenter) apps check for it
 #define KEY_BITS_SELECT (0x04000000 | 0x00100000)
 
-static void pumpkin_set_key(int key) {
+void pumpkin_set_key(int key) {
   switch (key) {
     case WINDOW_KEY_DOWN:  pumpkin_module.keyMask |= keyBitPageDown;   break;
     case WINDOW_KEY_UP:    pumpkin_module.keyMask |= keyBitPageUp;     break;
-    case WINDOW_KEY_LEFT:  pumpkin_module.keyMask |= keyBitLeft;       break;
-    case WINDOW_KEY_RIGHT: pumpkin_module.keyMask |= keyBitRight;      break;
+    case WINDOW_KEY_LEFT:  pumpkin_module.keyMask |= keyBitLeft  | keyBitNavLeft;  break;
+    case WINDOW_KEY_RIGHT: pumpkin_module.keyMask |= keyBitRight | keyBitNavRight; break;
     case WINDOW_KEY_F1:    pumpkin_module.keyMask |= keyBitHard1;      break;
     case WINDOW_KEY_F2:    pumpkin_module.keyMask |= keyBitHard2;      break;
     case WINDOW_KEY_F3:    pumpkin_module.keyMask |= keyBitHard3;      break;
     case WINDOW_KEY_F4:    pumpkin_module.keyMask |= keyBitHard4;      break;
+    case WINDOW_KEY_F6:    pumpkin_module.keyMask |= keyBitNavSelect;  break;
     case WINDOW_KEY_END:   pumpkin_module.keyMask |= keyBitPower;      break;
     case WINDOW_KEY_F9:    pumpkin_module.keyMask |= KEY_BITS_SELECT;  break;
     case WINDOW_KEY_SHIFT: pumpkin_module.modMask |= WINDOW_MOD_SHIFT; break;
@@ -3319,17 +3473,18 @@ static void pumpkin_set_key(int key) {
   }
 }
 
-static int pumpkin_reset_key(int key) {
+int pumpkin_reset_key(int key) {
   switch (key) {
-    case WINDOW_KEY_DOWN:  pumpkin_module.keyMask &= ~keyBitPageDown; break;
-    case WINDOW_KEY_UP:    pumpkin_module.keyMask &= ~keyBitPageUp;   break;
-    case WINDOW_KEY_LEFT:  pumpkin_module.keyMask &= ~keyBitLeft;     break;
-    case WINDOW_KEY_RIGHT: pumpkin_module.keyMask &= ~keyBitRight;    break;
-    case WINDOW_KEY_F1:    pumpkin_module.keyMask &= ~keyBitHard1;    break;
-    case WINDOW_KEY_F2:    pumpkin_module.keyMask &= ~keyBitHard2;    break;
-    case WINDOW_KEY_F3:    pumpkin_module.keyMask &= ~keyBitHard3;    break;
-    case WINDOW_KEY_F4:    pumpkin_module.keyMask &= ~keyBitHard4;    break;
-    case WINDOW_KEY_END:   pumpkin_module.keyMask &= ~keyBitPower;    break;
+    case WINDOW_KEY_DOWN:  pumpkin_module.keyMask &= ~keyBitPageDown ; break;
+    case WINDOW_KEY_UP:    pumpkin_module.keyMask &= ~keyBitPageUp;    break;
+    case WINDOW_KEY_LEFT:  pumpkin_module.keyMask &= ~(keyBitLeft  | keyBitNavLeft);  break;
+    case WINDOW_KEY_RIGHT: pumpkin_module.keyMask &= ~(keyBitRight | keyBitNavRight); break;
+    case WINDOW_KEY_F1:    pumpkin_module.keyMask &= ~keyBitHard1;     break;
+    case WINDOW_KEY_F2:    pumpkin_module.keyMask &= ~keyBitHard2;     break;
+    case WINDOW_KEY_F3:    pumpkin_module.keyMask &= ~keyBitHard3;     break;
+    case WINDOW_KEY_F4:    pumpkin_module.keyMask &= ~keyBitHard4;     break;
+    case WINDOW_KEY_F6:    pumpkin_module.keyMask &= ~keyBitNavSelect; break;
+    case WINDOW_KEY_END:   pumpkin_module.keyMask &= ~keyBitPower;     break;
     case WINDOW_KEY_F9:    pumpkin_module.keyMask &= ~KEY_BITS_SELECT; break;
     case WINDOW_KEY_SHIFT: pumpkin_module.modMask &= ~WINDOW_MOD_SHIFT; key = 0; break;
     case WINDOW_KEY_CTRL:  pumpkin_module.modMask &= ~WINDOW_MOD_CTRL;  key = 0; break;
@@ -3426,12 +3581,12 @@ static void save_screen_callback(void *context, void *screen, int size) {
 
   if ((dbID = DmFindDatabase(0, SCREEN_DB)) != 0) {
     if ((dbRef = DmOpenDatabase(0, dbID, dmModeWrite)) != NULL) {
-      DmNewResourceEx(dbRef, scr->creator, 1, size, screen);
+      DmNewResourceEx(dbRef, scr->creator, 1, size, screen, false);
       if (name) {
-        DmNewResourceEx(dbRef, scr->creator, 2, StrLen(name), name);
+        DmNewResourceEx(dbRef, scr->creator, 2, StrLen(name), name, false);
       }
       if (version) {
-        DmNewResourceEx(dbRef, scr->creator, 3, StrLen(version), version);
+        DmNewResourceEx(dbRef, scr->creator, 3, StrLen(version), version, false);
       }
       DmCloseDatabase(dbRef);
     }       
@@ -3913,7 +4068,7 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
               *key = pumpkin_reset_key(arg1);
               *mods = pumpkin_module.modMask;
               *buttons = 0;
-              ev = MSG_KEY;
+              ev = MSG_KEYUP;
             } else {
               *key = arg1;
               *mods = 0;
@@ -4009,8 +4164,16 @@ static int pumpkin_event_multi_thread(int *key, int *mods, int *buttons, uint8_t
   unsigned char *buf;
   unsigned int len;
   uint32_t *arg, reply;
+  uint32_t used, size;
   char snotify[8];
   int r, client, ev = 0;
+
+  heap_usage(task->heap, &used, &size);
+  if (mutex_lock(mutex) == 0) {
+    pumpkin_module.tasks[task->task_index].heapUsed = used;
+    pumpkin_module.tasks[task->task_index].heapSize = size;
+    mutex_unlock(mutex);
+  }
 
   pumpkin_alarm_check();
 
@@ -4181,9 +4344,19 @@ int pumpkin_event(int *key, int *mods, int *buttons, uint8_t *data, uint32_t *n,
     pumpkin_event_multi_thread(key, mods, buttons, data, n, usec);
 }
 
+uint32_t pumpkin_get_trapsbase(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  return task->trapsBase - (uint8_t *)pumpkin_heap_base();
+}
+
 uint32_t pumpkin_get_taskid(void) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   return task->taskId;
+}
+
+uint16_t pumpkin_get_app_locale(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  return task ? task->locale : 0xffff;
 }
 
 LocalID pumpkin_get_app_localid(void) {
@@ -4199,6 +4372,11 @@ UInt32 pumpkin_get_app_creator(void) {
 char *pumpkin_get_app_name(void) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   return task ? task->name : "";
+}
+
+DmOpenRef pumpkin_get_app_dbref(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  return task ? task->dbRef : NULL;
 }
 
 uint32_t pumpkin_get_param_size(void) {
@@ -4560,6 +4738,7 @@ void pumpkin_screen_dirty(WinHandle wh, int x, int y, int w, int h) {
 
     if ((screen = ptr_lock(task->screen_ptr, TAG_SCREEN))) {
       WinGetPosition(wh, &sx, &sy);
+sx = sy = 0;
       if (pumpkin_module.density == kDensityDouble) {
         sx <<= 1;
         sy <<= 1;
@@ -5300,6 +5479,11 @@ int pumpkin_is_pace(void) {
   return task ? task->pace : 0;
 }
 
+uint32_t pumpkin_get_flags(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  return task ? task->flags : 0;
+}
+
 void pumpkin_set_preference(UInt32 creator, UInt16 id, void *p, UInt16 size, Boolean saved) {
   DmOpenRef dbRef;
   MemHandle h;
@@ -5309,7 +5493,7 @@ void pumpkin_set_preference(UInt32 creator, UInt16 id, void *p, UInt16 size, Boo
   if (mutex_lock(mutex) == 0) {
     if ((dbRef = PrefOpenPreferenceDB(saved)) != NULL) {
       if ((index = DmFindResource(dbRef, creator, id, NULL)) == 0xFFFF) {
-        h = DmNewResourceEx(dbRef, creator, id, size, p);
+        h = DmNewResourceEx(dbRef, creator, id, size, p, false);
         index = DmFindResource(dbRef, 0, 0, h);
       }
       if ((h = DmGetResourceIndex(dbRef, index)) != NULL) {
@@ -5958,6 +6142,7 @@ Err SysNotifyRegister(UInt16 cardNo, LocalID dbID, UInt32 notifyType, SysNotifyP
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   UInt32 type, creator;
   notif_ptr_t *np;
+  uint8_t *ram;
   char screator[8], stype[8];
   int ptr, i;
   Err err;
@@ -5983,7 +6168,8 @@ Err SysNotifyRegister(UInt16 cardNo, LocalID dbID, UInt32 notifyType, SysNotifyP
               np = sys_calloc(1, sizeof(notif_ptr_t));
               np->tag = TAG_NOTIF;
               if (pumpkin_is_m68k()) {
-                np->callback68k = callbackP ? (uint8_t *)callbackP - (uint8_t *)pumpkin_heap_base() : 0;
+                ram = pumpkin_heap_base();
+                np->callback68k = ptr2addr(ram, callbackP);
                 np->userData = userDataP;
                 debug(DEBUG_INFO, PUMPKINOS, "notification callback callback68k 0x%08X userData %p", np->callback68k, np->userData);
               } else {
@@ -6497,13 +6683,13 @@ uint32_t pumpkin_get_trap_address(uint16_t trap) {
           codeSize = pumpkin_module.trapSize[trap];
           task->trapCode[trap] = MemPtrNew(codeSize);
           MemMove(task->trapCode[trap], pumpkin_module.trapCode[trap], codeSize);
-          address = task->trapCode[trap] - ram;
+          address = ptr2addr(ram, task->trapCode[trap]);
         } else {
           // default virtual trap address
-          address = TRAPS_BASE + (trap << 2);
+          address = pumpkin_get_trapsbase() + (trap << 1);
         }
       } else {
-        address = task->trapCode[trap] - ram;
+        address = ptr2addr(ram, task->trapCode[trap]);
       }
       mutex_unlock(mutex);
       debug(DEBUG_TRACE, PUMPKINOS, "get trap 0x%04X address 0x%08X", trap + 0xA000, address);
@@ -6515,7 +6701,7 @@ uint32_t pumpkin_get_trap_address(uint16_t trap) {
 
 int pumpkin_set_trap_address(uint16_t trap, uint32_t address) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
-  uint32_t hackManager, heapSize, codeSize;
+  uint32_t hackManager, heapSize, codeSize, trapsBase;
   uint8_t *ram, *p;
   int r = -1;
 
@@ -6525,7 +6711,8 @@ int pumpkin_set_trap_address(uint16_t trap, uint32_t address) {
       hackManager = pumpkin_get_id_option("hacks");
       if (pumpkin_get_app_creator() == hackManager) {
         heapSize = pumpkin_heap_size();
-        if (address >= TRAPS_BASE && address < TRAPS_BASE + TRAPS_SIZE) {
+        trapsBase = pumpkin_get_trapsbase();
+        if (address >= trapsBase && address < trapsBase + TRAPS_SIZE) {
           // virtual trap address
           if (task->trapCode[trap]) {
             MemPtrFree(task->trapCode[trap]);
@@ -6547,7 +6734,7 @@ int pumpkin_set_trap_address(uint16_t trap, uint32_t address) {
             pumpkin_module.trapSize[trap] = 0;
           }
           ram = pumpkin_heap_base();
-          p = ram + address;
+          p = addr2ptr(ram, address);
           codeSize = MemPtrSize(p);
           pumpkin_module.trapSize[trap] = codeSize;
           pumpkin_module.trapCode[trap] = sys_malloc(codeSize);

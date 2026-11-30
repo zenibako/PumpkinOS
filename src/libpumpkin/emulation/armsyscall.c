@@ -142,10 +142,6 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           BitmapType *bmp = r0 ? (BitmapType *)(ram + r0) : NULL;
           uint8_t *bits = BmpGetBits(bmp);
           r = bits ? bits - ram : 0;
-          if (bmp && bmp == WinGetBitmap(WinGetDisplayWindow())) {
-            emu_state_t *state = pumpkin_get_local_storage(emu_key);
-            state->armDirectScreen = true;
-          }
           debug(DEBUG_TRACE, "ARM", "arm syscall BmpGetBits(0x%08X): 0x%08X", r0, r);
           r0 = r;
           }
@@ -173,56 +169,182 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           r0 = err;
           }
           break;
-        case 0x15C: {
-          // LocalID DmFindDatabase(const Char *nameP) XXX cardNo parameter usually does not exist
-          // If r0 is 0 the caller passed the old (cardNo, nameP) form instead.
-          uint32_t nameAddr = r0 ? r0 : r1;
-          char *nameP = nameAddr ? (char *)(ram + nameAddr) : NULL;
-          LocalID dbID = nameP ? DmFindDatabase(0, nameP) : 0;
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmFindDatabase(0x%08X [%s]): 0x%08X", nameAddr, nameP ? nameP : "", dbID);
-          r0 = dbID;
-          }
-          break;
         case 0x12C: {
           // Err DmDatabaseInfo(LocalID dbID, Char *nameP, UInt16 *attributesP, UInt16 *versionP, UInt32 *crDateP, UInt32 *modDateP,
           //   UInt32 *bckUpDateP, UInt32 *modNumP, LocalID *appInfoIDP, LocalID *sortInfoIDP, UInt32 *typeP, UInt32 *creatorP)
-          // XXX cardNo parameter usually does not exist. If r0 is 0 the caller passed the old (cardNo, dbID, ...) form instead.
-          // Arguments after the 4th are in 32-bit stack slots.
-          uint32_t a[13], *p;
+          uint32_t a[13];
           int k;
           a[0] = r0; a[1] = r1; a[2] = r2; a[3] = r3;
           for (k = 4; k < 13; k++) a[k] = READ32(sp + (k - 4) * 4);
-          p = r0 ? &a[0] : &a[1];
-          LocalID dbID = p[0];
+          LocalID dbID = a[0];
           Err err = DmDatabaseInfo(0, dbID,
-            p[1] ? (char *)(ram + p[1]) : NULL,
-            p[2] ? (UInt16 *)(ram + p[2]) : NULL,
-            p[3] ? (UInt16 *)(ram + p[3]) : NULL,
-            p[4] ? (UInt32 *)(ram + p[4]) : NULL,
-            p[5] ? (UInt32 *)(ram + p[5]) : NULL,
-            p[6] ? (UInt32 *)(ram + p[6]) : NULL,
-            p[7] ? (UInt32 *)(ram + p[7]) : NULL,
-            p[8] ? (LocalID *)(ram + p[8]) : NULL,
-            p[9] ? (LocalID *)(ram + p[9]) : NULL,
-            p[10] ? (UInt32 *)(ram + p[10]) : NULL,
-            p[11] ? (UInt32 *)(ram + p[11]) : NULL);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmDatabaseInfo(0x%08X, 0x%08X [%s], ...): %d", dbID, p[1], (p[1] && err == errNone) ? (char *)(ram + p[1]) : "", err);
+            a[1] ? (char *)(ram + a[1]) : NULL,
+            a[2] ? (UInt16 *)(ram + a[2]) : NULL,
+            a[3] ? (UInt16 *)(ram + a[3]) : NULL,
+            a[4] ? (UInt32 *)(ram + a[4]) : NULL,
+            a[5] ? (UInt32 *)(ram + a[5]) : NULL,
+            a[6] ? (UInt32 *)(ram + a[6]) : NULL,
+            a[7] ? (UInt32 *)(ram + a[7]) : NULL,
+            a[8] ? (LocalID *)(ram + a[8]) : NULL,
+            a[9] ? (LocalID *)(ram + a[9]) : NULL,
+            a[10] ? (UInt32 *)(ram + a[10]) : NULL,
+            a[11] ? (UInt32 *)(ram + a[11]) : NULL);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmDatabaseInfo(0x%08X, 0x%08X [%s], ...): %d", dbID, a[1], a[1] ? (char *)(ram + a[1]) : "", err);
           r0 = err;
           }
           break;
-        case 0x490: {
-          // Err KeyRates(Boolean set, UInt16 *initDelayP, UInt16 *periodP, UInt16 *doubleTapDelayP, Boolean *queueAheadP)
-          uint32_t queueAheadAddr = READ32(sp);
-          UInt16 *initDelayP = r1 ? (UInt16 *)(ram + r1) : NULL;
-          UInt16 *periodP = r2 ? (UInt16 *)(ram + r2) : NULL;
-          UInt16 *doubleTapDelayP = r3 ? (UInt16 *)(ram + r3) : NULL;
-          Boolean *queueAheadP = queueAheadAddr ? (Boolean *)(ram + queueAheadAddr) : NULL;
-          Err err = KeyRates(r0 != 0, initDelayP, periodP, doubleTapDelayP, queueAheadP);
-          debug(DEBUG_TRACE, "ARM", "arm syscall KeyRates(%d, 0x%08X, 0x%08X, 0x%08X, 0x%08X): %d", r0, r1, r2, r3, queueAheadAddr, err);
+        case 0x15C: {
+          // LocalID DmFindDatabase(const Char *nameP) XXX cardNo parameter does not exist
+          char *nameP = r0 ? (char *)(ram + r0) : NULL;
+          LocalID dbID = nameP ? DmFindDatabase(0, nameP) : 0;
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmFindDatabase(0x%08X [%s]): 0x%08X", r0, nameP ? nameP : "", dbID);
+          r0 = dbID;
+          }
+          break;
+        case 0x170: {
+          // UInt16 DmFindResource(DmOpenRef dbP, DmResType resType, DmResID resID, MemHandle resH)
+          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
+          MemHandle resH = r3 ? (MemHandle)(ram + r3) : NULL;
+          r = DmFindResource(dbP, r1, r2, resH);
+          pumpkin_id2s(r1, st);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmFindResource(0x%08X, '%s', %u, 0x%08X): %u", r0, st, r2, r3, r);
+          r0 = r;
+          }
+          break;
+        case 0x180: {
+          // MemHandle DmGet1Resource(DmResType type, DmResID resID)
+          MemHandle h = DmGet1Resource(r0, r1);
+          r = h ? (uint8_t *)h - ram : 0;
+          pumpkin_id2s(r0, st);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmGet1Resource('%s', %u): 0x%08X", st, r1, r);
+          r0 = r;
+          }
+          break;
+        case 0x1A4: {
+          // MemHandle DmGetResource(DmResType type, DmResID resID)
+          MemHandle h = DmGetResource(r0, r1);
+          r = h ? (uint8_t *)h - ram : 0;
+          pumpkin_id2s(r0, st);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmGetResource('%s', %u): 0x%08X", st, r1, r);
+          r0 = r;
+          }
+          break;
+        case 0x1A8: {
+          // MemHandle DmGetResourceIndex(DmOpenRef dbP, UInt16 index)
+          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
+          MemHandle h = DmGetResourceIndex(dbP, r1);
+          r = h ? (uint8_t *)h - ram : 0;
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmGetResourceIndex(0x%08X, %u): 0x%08X", r0, r1, r);
+          r0 = r;
+          }
+          break;
+        case 0x1E8: {
+          // DmOpenRef DmOpenDatabase(LocalID dbID, UInt16 mode) XXX cardNo parameter does not exist 
+          DmOpenRef dbP = DmOpenDatabase(0, r0, r1);
+          r = dbP ? (uint8_t *)dbP - ram : 0;
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmOpenDatabase(0x%08X, 0x%04X): 0x%08X", r0, r1, r);
+          r0 = r;
+          }
+          break;
+        case 0x1F0: {
+          // Err DmOpenDatabaseInfo(DmOpenRef dbP, LocalID *dbIDP, UInt16 *openCountP, UInt16 *modeP, Boolean *resDBP)
+          // XXX 0x1F4 is DmOpenDatabaseInfoV40
+          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
+          LocalID *dbIDP = r1 ? (LocalID *)(ram + r1) : NULL;
+          UInt16 *openCountP = r2 ? (UInt16 *)(ram + r2) : NULL;
+          UInt16 *modeP = r3 ? (UInt16 *)(ram + r3) : NULL;
+          uint32_t addr = *(uint32_t *)(ram + sp);
+          Boolean *resDBP = addr ? (Boolean *)(ram + addr) : NULL;
+          err = DmOpenDatabaseInfo(dbP, dbIDP, openCountP, modeP, NULL, resDBP);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmOpenDatabaseInfo(0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X): %d", r0, r1, r2, r3, addr, err);
           r0 = err;
           }
           break;
-        // File Streaming. A FileHand lives in the PumpkinOS heap, so ARM code sees it as a heap offset.
+        case 0x210: {
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmQueryRecord(0x%08X, %u)", r0, r1);
+          MemHandle h = DmQueryRecord((DmOpenRef)(ram + r0), r1);
+          r0 = h ? (uint8_t *)h - ram : 0;
+          }
+          break;
+        case 0x220: {
+          // Err DmReleaseResource(MemHandle resourceH)
+          MemHandle h = r0 ? (MemHandle)(ram + r0) : NULL;
+          err = DmReleaseResource(h);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmReleaseResource(0x%08X): %d", r0, err);
+          r0 = err;
+          }
+          break;
+        case 0x264: {
+          // Err DmWrite(void *recordP, UInt32 offset, const void *srcP, UInt32 bytes)
+          void *recordP = r0 ? (void *)(ram + r0) : NULL;
+          void *srcP = r2 ? (void *)(ram + r2) : NULL;
+          err = DmWrite(recordP, r1, srcP, r3);
+          debug(DEBUG_TRACE, "ARM", "arm syscall DmWrite(0x%08X, %u, 0x%08X, %u): %d", r0, r1, r2, r3, err);
+          r0 = err;
+          }
+          break;
+        case 0x278:
+          // UInt16 ErrAlertCustom(Err errCode, Char *errMsgP, Char *preMsgP, Char *postMsgP)
+          r = ErrAlertCustom(r0, r1 ? (char *)(ram + r1) : NULL, r2 ? (char *)(ram + r2) : NULL, r3 ? (char *)(ram + r3) : NULL);
+          debug(DEBUG_TRACE, "ARM", "arm syscall ErrAlertCustom(%d, 0x%08X [%s], 0x%08X, 0x%08X): %u", r0, r1, strArg(r1), r2, r3, r);
+          r0 = r;
+          break;
+        case 0x2A0:
+          // Err EvtFlushKeyQueue(void)
+          r0 = EvtFlushKeyQueue();
+          debug(DEBUG_TRACE, "ARM", "arm syscall EvtFlushKeyQueue(): %d", r0);
+          break;
+        case 0x2A8:
+          // Err EvtFlushPenQueue(void)
+          r0 = EvtFlushPenQueue();
+          debug(DEBUG_TRACE, "ARM", "arm syscall EvtFlushPenQueue(): %d", r0);
+          break;
+        case 0x2AC: {
+          //  void EvtGetPen(Int16 *pScreenX, Int16 *pScreenY, Boolean *pPenDown)
+          Int16 *pScreenX = r0 ? (Int16 *)(ram + r0) : NULL;
+          Int16 *pScreenY = r1 ? (Int16 *)(ram + r1) : NULL;
+          Boolean *pPenDown = r2 ? (Boolean *)(ram + r2) : NULL;
+          EvtGetPen(pScreenX, pScreenY, pPenDown);
+          UInt32 density;
+          WinScreenGetAttribute(winScreenDensity, &density);
+          debug(DEBUG_TRACE, "ARM", "arm syscall EvtGetPen(0x%08X [%d], 0x%08X [%d], 0x%08X [%d]) (coordSys=%d/%d density=%d)",
+            r0, pScreenX ? *pScreenX : 0, r1, pScreenY ? *pScreenY : 0, r2, pPenDown ? *pPenDown : 0,
+            WinGetCoordinateSystem(), WinGetRealCoordinateSystem(), density);
+          }
+          break;
+        case 0x2CC:
+          // Err EvtResetAutoOffTimer(void)
+          r0 = EvtResetAutoOffTimer();
+          debug(DEBUG_TRACE, "ARM", "arm syscall EvtResetAutoOffTimer(): %d", r0);
+          break;
+        case 0x2FC: {
+          // Err ExgDBRead(ExgDBReadProcPtr readProcP, ExgDBDeleteProcPtr deleteProcP, void *userDataP, LocalID *dbIDP, Boolean *needResetP, Boolean keepDates)
+          LocalID *dbID = r3 ? (LocalID *)(ram + r3) : NULL;
+          uint32_t addr = *(uint32_t *)(ram + sp);
+          Boolean *needReset = (Boolean *)(ram + addr);
+          Boolean keepDates = *(uint32_t *)(ram + sp + 4);
+          err = ExgDBReadARM(r0, r1, r2, dbID, needReset, keepDates);
+          debug(DEBUG_TRACE, "ARM", "arm syscall ExgDBRead(0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X, %d): %d", r0, r1, r2, r3, addr, keepDates, err);
+          r0 = err;
+          }
+          break;
+        case 0x318:
+          // Err ExgGetDefaultApplication(UInt32 *creatorIDP, UInt16 id, const Char *dataTypeP)
+          debug(DEBUG_TRACE, "ARM", "arm syscall ExgGetDefaultApplication(0x%08X, 0x%04X, \"%s\") not implemented", r0, r1, strArg(r2));
+          r0 = 0xffff;
+          break;
+        case 0x348:
+          // Err ExgRegisterDatatype(UInt32 creatorID, UInt16 id, const Char *dataTypesP, const Char *descriptionsP, UInt16 flags)
+          pumpkin_id2s(r0, st);
+          debug(DEBUG_TRACE, "ARM", "arm syscall ExgRegisterDatatype('%s', 0x%04X, %p, %p, ___) not implemented", st, r1, strArg(r2), strArg(r3));
+          r0 = 0xffff;
+          break;
+        case 0x354:
+          // Err ExgSetDefaultApplication(UInt32 creatorID, UInt16 id, const Char *dataTypeP)
+          pumpkin_id2s(r0, st);
+          debug(DEBUG_TRACE, "ARM", "arm syscall ExgSetDefaultApplication('%s', 0x%04X, \"%s\") not implemented", st, r1, strArg(r2));
+          r0 = 0xffff;
+          break;
         case 0x394: {
           // Err FileClose(FileHand stream)
           Err err = FileClose(r0 ? (FileHand)(ram + r0) : NULL);
@@ -237,7 +359,6 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           r0 = err;
           }
           break;
-        case 0x39C:
         case 0x3A0: {
           // Err FileDelete(const Char *nameP)
           // Err FileDeleteV40(UInt16 cardNo, const Char *nameP)
@@ -302,146 +423,6 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           r0 = n;
           }
           break;
-        case 0x170: {
-          // UInt16 DmFindResource(DmOpenRef dbP, DmResType resType, DmResID resID, MemHandle resH)
-          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
-          MemHandle resH = r3 ? (MemHandle)(ram + r3) : NULL;
-          r = DmFindResource(dbP, r1, r2, resH);
-          pumpkin_id2s(r1, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmFindResource(0x%08X, '%s', %u, 0x%08X): %u", r0, st, r2, r3, r);
-          r0 = r;
-          }
-          break;
-        case 0x180: {
-          // MemHandle DmGet1Resource(DmResType type, DmResID resID)
-          MemHandle h = DmGet1Resource(r0, r1);
-          r = h ? (uint8_t *)h - ram : 0;
-          pumpkin_id2s(r0, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmGet1Resource('%s', %u): 0x%08X", st, r1, r);
-          r0 = r;
-          }
-          break;
-        case 0x1A4: {
-          // MemHandle DmGetResource(DmResType type, DmResID resID)
-          MemHandle h = DmGetResource(r0, r1);
-          r = h ? (uint8_t *)h - ram : 0;
-          pumpkin_id2s(r0, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmGetResource('%s', %u): 0x%08X", st, r1, r);
-          r0 = r;
-          }
-          break;
-        case 0x1A8: {
-          // MemHandle DmGetResourceIndex(DmOpenRef dbP, UInt16 index)
-          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
-          MemHandle h = DmGetResourceIndex(dbP, r1);
-          r = h ? (uint8_t *)h - ram : 0;
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmGetResourceIndex(0x%08X, %u): 0x%08X", r0, r1, r);
-          r0 = r;
-          }
-          break;
-        case 0x1E8: {
-          // DmOpenRef DmOpenDatabase(LocalID dbID, UInt16 mode) XXX cardNo parameter does not exist 
-          DmOpenRef dbP = DmOpenDatabase(0, r0, r1);
-          r = dbP ? (uint8_t *)dbP - ram : 0;
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmOpenDatabase(0x%08X, 0x%04X): 0x%08X", r0, r1, r);
-          r0 = r;
-          }
-          break;
-        case 0x1F0: {
-          // Err DmOpenDatabaseInfo(DmOpenRef dbP, LocalID *dbIDP, UInt16 *openCountP, UInt16 *modeP, UInt16 *cardNoP, Boolean *resDBP)
-          // XXX 0x1F4 is DmOpenDatabaseInfoV40
-          DmOpenRef dbP = r0 ? (DmOpenRef)(ram + r0) : NULL;
-          LocalID *dbIDP = r1 ? (LocalID *)(ram + r1) : NULL;
-          UInt16 *openCountP = r2 ? (UInt16 *)(ram + r2) : NULL;
-          UInt16 *modeP = r3 ? (UInt16 *)(ram + r3) : NULL;
-          //Boolean *resDBP = r4 ? (Boolean *)(ram + r4) : NULL;
-          Boolean resDB;
-          err = DmOpenDatabaseInfo(dbP, dbIDP, openCountP, modeP, NULL, &resDB);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmOpenDatabaseInfo(0x%08X, 0x%08X, 0x%08X, 0x%08X): %d", r0, r1, r2, r3, err);
-          r0 = err;
-          }
-          break;
-        case 0x210: {
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmQueryRecord(0x%08X, %u)", r0, r1);
-          MemHandle h = DmQueryRecord((DmOpenRef)(ram + r0), r1);
-          r0 = h ? (uint8_t *)h - ram : 0;
-          }
-          break;
-        case 0x220: {
-          // Err DmReleaseResource(MemHandle resourceH)
-          MemHandle h = r0 ? (MemHandle)(ram + r0) : NULL;
-          err = DmReleaseResource(h);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmReleaseResource(0x%08X): %d", r0, err);
-          r0 = err;
-          }
-          break;
-        case 0x264: {
-          // Err DmWrite(void *recordP, UInt32 offset, const void *srcP, UInt32 bytes)
-          void *recordP = r0 ? (void *)(ram + r0) : NULL;
-          void *srcP = r2 ? (void *)(ram + r2) : NULL;
-          err = DmWrite(recordP, r1, srcP, r3);
-          debug(DEBUG_TRACE, "ARM", "arm syscall DmWrite(0x%08X, %u, 0x%08X, %u): %d", r0, r1, r2, r3, err);
-          r0 = err;
-          }
-          break;
-        case 0x2A0:
-          // Err EvtFlushKeyQueue(void)
-          r0 = EvtFlushKeyQueue();
-          debug(DEBUG_TRACE, "ARM", "arm syscall EvtFlushKeyQueue(): %d", r0);
-          break;
-        case 0x2A8:
-          // Err EvtFlushPenQueue(void)
-          r0 = EvtFlushPenQueue();
-          debug(DEBUG_TRACE, "ARM", "arm syscall EvtFlushPenQueue(): %d", r0);
-          break;
-        case 0x2AC: {
-          //  void EvtGetPen(Int16 *pScreenX, Int16 *pScreenY, Boolean *pPenDown)
-          Int16 *pScreenX = r0 ? (Int16 *)(ram + r0) : NULL;
-          Int16 *pScreenY = r1 ? (Int16 *)(ram + r1) : NULL;
-          Boolean *pPenDown = r2 ? (Boolean *)(ram + r2) : NULL;
-          EvtGetPen(pScreenX, pScreenY, pPenDown);
-          UInt32 density;
-          WinScreenGetAttribute(winScreenDensity, &density);
-/*
-          debug(DEBUG_TRACE, "ARM", "arm syscall EvtGetPen(0x%08X [%d], 0x%08X [%d], 0x%08X [%d]) (coordSys=%d/%d density=%d)",
-            r0, pScreenX ? *pScreenX : 0, r1, pScreenY ? *pScreenY : 0, r2, pPenDown ? *pPenDown : 0,
-            WinGetCoordinateSystem(), WinGetRealCoordinateSystem(), density);
-*/
-          }
-          break;
-        case 0x2CC:
-          // Err EvtResetAutoOffTimer(void)
-          r0 = EvtResetAutoOffTimer();
-          debug(DEBUG_TRACE, "ARM", "arm syscall EvtResetAutoOffTimer(): %d", r0);
-          break;
-        case 0x2FC: {
-          // Err ExgDBRead(ExgDBReadProcPtr readProcP, ExgDBDeleteProcPtr deleteProcP, void *userDataP, LocalID *dbIDP, Boolean *needResetP, Boolean keepDates)
-          LocalID *dbID = r3 ? (LocalID *)(ram + r3) : NULL;
-          uint32_t addr = *(uint32_t *)(ram + sp);
-          Boolean *needReset = (Boolean *)(ram + addr);
-          Boolean keepDates = *(uint32_t *)(ram + sp + 4);
-          err = ExgDBReadARM(r0, r1, r2, dbID, needReset, keepDates);
-          debug(DEBUG_TRACE, "ARM", "arm syscall ExgDBRead(0x%08X, 0x%08X, 0x%08X, 0x%08X, 0x%08X, %d): %d", r0, r1, r2, r3, addr, keepDates, err);
-          r0 = err;
-          }
-          break;
-        case 0x318:
-          // Err ExgGetDefaultApplication(UInt32 *creatorIDP, UInt16 id, const Char *dataTypeP)
-          debug(DEBUG_TRACE, "ARM", "arm syscall ExgGetDefaultApplication(0x%08X, 0x%04X, \"%s\") not implemented", r0, r1, strArg(r2));
-          r0 = 0xffff;
-          break;
-        case 0x348:
-          // Err ExgRegisterDatatype(UInt32 creatorID, UInt16 id, const Char *dataTypesP, const Char *descriptionsP, UInt16 flags)
-          pumpkin_id2s(r0, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall ExgRegisterDatatype('%s', 0x%04X, %p, %p, ___) not implemented", st, r1, strArg(r2), strArg(r3));
-          r0 = 0xffff;
-          break;
-        case 0x354:
-          // Err ExgSetDefaultApplication(UInt32 creatorID, UInt16 id, const Char *dataTypeP)
-          pumpkin_id2s(r0, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall ExgSetDefaultApplication('%s', 0x%04X, \"%s\") not implemented", st, r1, strArg(r2));
-          r0 = 0xffff;
-          break;
         case 0x3E0:
           // Int16 FntBaseLine(void)
           r0 = FntBaseLine();
@@ -472,12 +453,20 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           debug(DEBUG_TRACE, "ARM", "arm syscall FntSetFont(%d): %d", r0, r);
           r0 = r;
           break;
-        case 0x424:
+        case 0x424: {
+          // Err FtrGet(UInt32 creator, UInt16 featureNum, UInt32 *valueP)
+          r = FtrGet(r0, r1, &value);
           pumpkin_id2s(r0, st);
-          debug(DEBUG_TRACE, "ARM", "arm syscall FtrGet('%s', %u, 0x%08X)", st, r1, r2);
-          r0 = FtrGet(r0, r1, &value);
-          if (r0 == 0 && r2) {
+          char *name;
+          if (r0 == sysFileCSystem && (name = FtrPsysName(r1)) != NULL) {
+            debug(DEBUG_TRACE, "ARM", "arm syscall FtrGet('%s', %s, 0x%08X [0x%08X]): %d", st, name, r2, value, r);
+          } else {
+            debug(DEBUG_TRACE, "ARM", "arm syscall FtrGet('%s', %u, 0x%08X [0x%08X]): %d", st, r1, r2, value, r);
+          }
+          if (r == 0 && r2) {
             put4l(value, ram, r2);
+          }
+          r0 = r;
           }
           break;
         case 0x430:
@@ -517,6 +506,18 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           // UInt32 KeyCurrentState(void)
           r0 = KeyCurrentState();
           //debug(DEBUG_TRACE, "ARM", "arm syscall KeyCurrentState(): 0x%08X", r0);
+          break;
+        case 0x490: {
+          // Err KeyRates(Boolean set, UInt16 *initDelayP, UInt16 *periodP, UInt16 *doubleTapDelayP, Boolean *queueAheadP)
+          UInt16 *initDelayP = r1 ? (UInt16 *)(ram + r1) : NULL;
+          UInt16 *periodP = r2 ? (UInt16 *)(ram + r2) : NULL;
+          UInt16 *doubleTapDelayP = r3 ? (UInt16 *)(ram + r3) : NULL;
+          uint32_t queueAheadAddr = READ32(sp);
+          Boolean *queueAheadP = queueAheadAddr ? (Boolean *)(ram + queueAheadAddr) : NULL;
+          Err err = KeyRates(r0 != 0, initDelayP, periodP, doubleTapDelayP, queueAheadP);
+          debug(DEBUG_TRACE, "ARM", "arm syscall KeyRates(%d, 0x%08X, 0x%08X, 0x%08X, 0x%08X): %d", r0, r1, r2, r3, queueAheadAddr, err);
+          r0 = err;
+          }
           break;
         case 0x494:
           // UInt32 KeySetMask(UInt32 keyMask)
@@ -642,6 +643,17 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           debug(DEBUG_TRACE, "ARM", "arm syscall MemSet(0x%08X, %d, %u): %d", r0, r1, r2, err);
           r0 = err;
           }
+          break;
+        case 0x5F8:
+          // UInt32 PrefGetPreference(SystemPreferencesChoice choice)
+          r = PrefGetPreference(r0);
+          debug(DEBUG_TRACE, "ARM", "arm syscall PrefGetPreference(%u): %u", r0, r);
+          r0 = r;
+          break;
+        case 0x610:
+          // void PrefSetPreference(SystemPreferencesChoice choice, UInt32 value)
+          PrefSetPreference(r0, r1);
+          debug(DEBUG_TRACE, "ARM", "arm syscall PrefSetPreference(%u, %u)", r0, r1);
           break;
         case 0x770: {
           // Int32 StrAToI(const Char *str)
@@ -883,22 +895,6 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           break;
         case 0x824:
           // #define SysEventGet(eventP, timeOut) EvtGetEvent((EventType *)eventP, timeOut)
-          {
-            // games poll for events once per frame: show what they drew
-            // straight into the display bitmap, at most ~60 times a second
-            emu_state_t *state = pumpkin_get_local_storage(emu_key);
-            int64_t now = sys_get_clock();
-            if (state->armDirectScreen && now - state->armScreenRefresh >= 16000) {
-              WinHandle display = WinGetDisplayWindow();
-              Coord w, h;
-              BmpGetDimensions(WinGetBitmap(display), &w, &h, NULL);
-              // the region end is what flags the screen for display
-              pumpkin_dirty_region_mode(dirtyRegionBegin);
-              pumpkin_screen_dirty(display, 0, 0, w, h);
-              pumpkin_dirty_region_mode(dirtyRegionEnd);
-              state->armScreenRefresh = now;
-            }
-          }
           if (r0) {
             EventType event;
             EvtGetEvent(&event, r1);
@@ -1017,6 +1013,13 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           DateTimeType *dateTimeP = (DateTimeType *)(ram + r1);
           TimSecondsToDateTime(r0, dateTimeP);
           debug(DEBUG_TRACE, "ARM", "arm syscall TimSecondsToDateTime(%u, 0x%08X)", r0, r1);
+          }
+          break;
+        case 0xA3C: {
+          // Err VFSDirCreate(UInt16 volRefNum, const Char *dirNameP)
+          err = VFSDirCreate(r0, strArg(r1));
+          debug(DEBUG_TRACE, "ARM", "arm syscall VFSDirCreate(%u, 0x%08X [%s]): %d", r0, r1, strArg(r1), err);
+          r0 = err;
           }
           break;
         case 0xA40: {
@@ -1171,6 +1174,13 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           r = VFSVolumeGetLabel(r0, labelP, r2);
           debug(DEBUG_TRACE, "ARM", "arm syscall VFSVolumeGetLabel(%d, 0x%08X, %u): %d", r0, r1, r2, r);
           r0 = r;
+          }
+          break;
+        case 0xAD8: {
+          // Err VFSVolumeInfo(UInt16 volRefNum, VolumeInfoType *volInfoP) (same struct layout on ARM and host)
+          err = VFSVolumeInfo(r0, r1 ? (VolumeInfoType *)(ram + r1) : NULL);
+          debug(DEBUG_TRACE, "ARM", "arm syscall VFSVolumeInfo(%u, 0x%08X): %d", r0, r1, err);
+          r0 = err;
           }
           break;
         case 0xAE4: {
@@ -1386,7 +1396,7 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           // Err WinGetSupportedDensity(UInt16 *densityP)
           UInt16 *densityP = r0 ? (UInt16 *)(ram + r0) : NULL;
           r = WinGetSupportedDensity(densityP);
-          debug(DEBUG_TRACE, "ARM", "arm syscall WinGetSupportedDensity(0x%08X): %d", r0, r);
+          debug(DEBUG_TRACE, "ARM", "arm syscall WinGetSupportedDensity(0x%08X [%u]): %d", r0, densityP ? *densityP : 0, r);
           r0 = r;
           }
           break;
@@ -1491,6 +1501,14 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           r0 = err;
           }
           break;
+        case 0xD30: {
+          // Err SndPlayResource(SndPtr sndP, Int32 volume, UInt32 flags)
+          SndPtr snd = r0 ? (SndPtr)(ram + r0) : NULL;
+          err = SndPlayResource(snd, r1, r2);
+          debug(DEBUG_TRACE, "ARM", "arm syscall SndPlayResource(0x%08X, %d, 0x%08X): %d", r0, r1, r2, err);
+          r0 = err;
+          }
+          break;
         case 0xD50: {
           // Err SndStreamCreateExtended(SndStreamRef *channel, SndStreamMode mode, SndFormatType format, UInt32 samplerate,
           //        SndSampleType type, SndStreamWidth width, SndStreamVariableBufferCallback func, void *userdata, UInt32 buffsize, Boolean armNative)
@@ -1505,37 +1523,6 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           err = SndStreamCreateEx(channel, r1, r2, r3, type, width, NULL, func, (void *)(ram + addrData), buffsize, armNative, false, true);
           debug(DEBUG_TRACE, "ARM", "arm syscall SndStreamCreateExtended(0x%08X, %u, %u, %u, %u, %u, 0x%08X, 0x%08X, %u, %u): %d",
             r0, r1, r2, r3, type, width, addrFunc, addrData, buffsize, armNative, err);
-          r0 = err;
-          }
-          break;
-        case 0x278:
-          // UInt16 ErrAlertCustom(Err errCode, Char *errMsgP, Char *preMsgP, Char *postMsgP)
-          r = ErrAlertCustom(r0, r1 ? (char *)(ram + r1) : NULL, r2 ? (char *)(ram + r2) : NULL, r3 ? (char *)(ram + r3) : NULL);
-          debug(DEBUG_TRACE, "ARM", "arm syscall ErrAlertCustom(%d, 0x%08X [%s], 0x%08X, 0x%08X): %u", r0, r1, strArg(r1), r2, r3, r);
-          r0 = r;
-          break;
-        case 0x5F8:
-          // UInt32 PrefGetPreference(SystemPreferencesChoice choice)
-          r = PrefGetPreference(r0);
-          debug(DEBUG_TRACE, "ARM", "arm syscall PrefGetPreference(%u): %u", r0, r);
-          r0 = r;
-          break;
-        case 0x610:
-          // void PrefSetPreference(SystemPreferencesChoice choice, UInt32 value)
-          PrefSetPreference(r0, r1);
-          debug(DEBUG_TRACE, "ARM", "arm syscall PrefSetPreference(%u, %u)", r0, r1);
-          break;
-        case 0xA3C: {
-          // Err VFSDirCreate(UInt16 volRefNum, const Char *dirNameP)
-          err = VFSDirCreate(r0, strArg(r1));
-          debug(DEBUG_TRACE, "ARM", "arm syscall VFSDirCreate(%u, 0x%08X [%s]): %d", r0, r1, strArg(r1), err);
-          r0 = err;
-          }
-          break;
-        case 0xAD8: {
-          // Err VFSVolumeInfo(UInt16 volRefNum, VolumeInfoType *volInfoP) (same struct layout on ARM and host)
-          err = VFSVolumeInfo(r0, r1 ? (VolumeInfoType *)(ram + r1) : NULL);
-          debug(DEBUG_TRACE, "ARM", "arm syscall VFSVolumeInfo(%u, 0x%08X): %d", r0, r1, err);
           r0 = err;
           }
           break;

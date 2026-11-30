@@ -5,6 +5,8 @@
 #include <CPMLib.h>
 #include <SonyCLIE.h>
 #include <INetMgr.h>
+#include <IrLib.h>
+#include <BtLib.h>
 
 #include "sys.h"
 #include "thread.h"
@@ -257,6 +259,9 @@ Err SysGetROMToken(UInt16 cardNo, UInt32 token, UInt8 **dataP, UInt16 *sizeP) {
     *dataP = (UInt8 *)module->serialNumber;
     *sizeP = StrLen(module->serialNumber);
     err = errNone;
+  } else {
+    *dataP = NULL;
+    *sizeP = 0;
   }
 
   return err;
@@ -285,6 +290,10 @@ Err SysLibLoad(UInt32 libType, UInt32 libCreator, UInt16 *refNumP) {
     *refNumP = SonyHRLibRefNum;
   } else if (libType == inetLibType && libCreator == inetCreator) {
     *refNumP = INetLibRefNum;
+  } else if (libType == sysFileTLibrary && libCreator == sysFileCIrLib) {
+    *refNumP = IrLibRefNum;
+  } else if (libType == sysFileTLibrary && libCreator == sysFileCBtLib) {
+    *refNumP = BtLibRefNum;
   } else {
     *refNumP = 0;
   }
@@ -310,6 +319,10 @@ Err SysLibFind(const Char *nameP, UInt16 *refNumP) {
     *refNumP = SonyHRLibRefNum;
   } else if (nameP && !StrCompare(nameP, inetLibName)) {
     *refNumP = INetLibRefNum;
+  } else if (nameP && !StrCompare(nameP, irLibName)) {
+    *refNumP = IrLibRefNum;
+  } else if (nameP && !StrCompare(nameP, btLibName)) {
+    *refNumP = BtLibRefNum;
   } else {
     *refNumP = 0;
   }

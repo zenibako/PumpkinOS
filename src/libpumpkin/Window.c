@@ -8,6 +8,8 @@
 #include "bytes.h"
 #include "pumpkin.h"
 #include "language.h"
+#include "RegistryMgr.h"
+#include "BitmapAccessor.h"
 #include "WindowAccessor.h"
 #include "ColorTable.h"
 #include "SonyLib.h"
@@ -15,14 +17,13 @@
 #include "debug.h"
 #include "xalloc.h"
 
-#define LEGACY_SCREEN_SIZE 160 * 160
-
 typedef struct {
   UInt16 foreColor565;
   UInt16 backColor565;
   UInt16 textColor565;
   Boolean swapColors;
-  UInt16 density, width, height, depth, depth0;
+  UInt16 density, width, height, depth;
+  UInt16 maxWidth, maxHeight,  maxDepth;
   WinHandle displayWindow;
   WinHandle activeWindow;
   WinHandle drawWindow;
@@ -30,10 +31,10 @@ typedef struct {
   DrawStateType state[DrawStateStackSize];
   UInt16 c1, c2, c3, c4;
   Boolean asciiText;
-  UInt8 *defaultColorTable1;
-  UInt8 *defaultColorTable2;
-  UInt8 *defaultColorTable4;
-  UInt8 *defaultColorTable8;
+  ColorTableType *defaultColorTable1;
+  ColorTableType *defaultColorTable2;
+  ColorTableType *defaultColorTable4;
+  ColorTableType *defaultColorTable8;
   ColorTableType *colorTable1;
   ColorTableType *colorTable2;
   ColorTableType *colorTable4;
@@ -42,7 +43,6 @@ typedef struct {
   RGBColorType defaultPalette2[4];
   RGBColorType defaultPalette4[16];
   RGBColorType defaultPalette8[256];
-  RGBColorType uiColor[UILastColorTableEntry];
   UInt8 legacyDepth;
   Boolean littleEndian;
   int numPush;
@@ -53,15 +53,6 @@ typedef struct {
   RectangleType rect;
   UInt16 coordSys;
 } win_surface_t;
-
-static void WinDirectAccessHack(WinHandle wh, uint16_t width, uint16_t height) {
-  BitmapType *bitmapP = WinGetBitmap(wh);
-  uint8_t *bits = bitmapP ? BmpGetBits(bitmapP) : NULL;
-  uint32_t addr = bits ? bits - (uint8_t *)pumpkin_heap_base() : 0;
-  put2b(width,  (uint8_t *)wh,  0); // displayWidthV20
-  put2b(height, (uint8_t *)wh,  2); // displayHeightV20
-  put4b(addr,   (uint8_t *)wh,  4); // displayAddrV20
-}
 
 static void WinFillPalette(DmResType id, RGBColorType *rgb, UInt16 n) {
   ColorTableType *colorTableP;
@@ -83,6 +74,7 @@ static void WinFillPalette(DmResType id, RGBColorType *rgb, UInt16 n) {
 ColorTableType *WinInitColors(Boolean ui) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   ColorTableType *colorTable;
+  RGBColorType rgb;
   UInt32 entry, i;
 
   CtbSetNumEntries(module->colorTable1, 2);
@@ -102,7 +94,7 @@ ColorTableType *WinInitColors(Boolean ui) {
     CtbSetEntry(module->colorTable8, i, (RGBColorType *)&module->defaultPalette8[i]);
   }
 
-  switch (module->depth0) {
+  switch (module->maxDepth) {
     case 1:
       module->drawState.foreColor = 1; // black
       module->drawState.backColor = 0; // white
@@ -139,19 +131,32 @@ ColorTableType *WinInitColors(Boolean ui) {
 
   if (ui) {
     for (entry = 0; entry < UILastColorTableEntry; entry++) {
-      UIColorGetDefaultTableEntryRGB(entry, &module->uiColor[entry]);
-      UIColorSetTableEntry(entry, &module->uiColor[entry]);
+      UIColorGetDefaultTableEntryRGB(0, entry, &rgb);
+      UIColorSetTableEntry(entry, &rgb);
     }
   }
 
   return colorTable;
 }
 
+static void WinDirectAccessHack(WinHandle wh) {
+  BitmapType *bmp;
+  UInt16 width, height;
+  uint8_t *bits;
+
+  bmp = WinGetBitmap(wh);
+  bits = bmp ? BmpGetBits(bmp) : NULL;
+  width = WinGetField(wh, WindowFieldWindowBoundsW);
+  height = WinGetField(wh, WindowFieldWindowBoundsH);
+  WinSetField(wh, WindowFieldDisplayWidthV20, width);
+  WinSetField(wh, WindowFieldDisplayHeightV20, height);
+  WinSetField(wh, WindowFieldDisplayAddrV20, (UIntPtr)bits);
+}
+
 int WinInitModule(UInt16 density, UInt16 width, UInt16 height, UInt16 depth, Boolean littleEndian, WinHandle displayWindow) {
   win_module_t *module;
   BitmapType *bmp;
   ColorTableType *colorTable;
-  UInt16 entry;
   UInt8 *ds;
   char buf[64];
   Err err;
@@ -166,7 +171,9 @@ int WinInitModule(UInt16 density, UInt16 width, UInt16 height, UInt16 depth, Boo
   module->width = width;
   module->height = height;
   module->depth = depth;
-  module->depth0 = depth;
+  module->maxWidth = width;
+  module->maxHeight = height;
+  module->maxDepth = depth;
   module->legacyDepth = 1;
   module->littleEndian = littleEndian;
 
@@ -196,7 +203,7 @@ int WinInitModule(UInt16 density, UInt16 width, UInt16 height, UInt16 depth, Boo
     debug(DEBUG_TRACE, "Window", "WinInitModule display %s", WinGetDescr(module->displayWindow, buf, sizeof(buf)));
   } else {
     module->displayWindow = pumpkin_heap_alloc(WINDOW_STRUCT_SIZE, "Window");
-    WinSetFlag(module->displayWindow, WindowFlagFreeBitmap, true);
+    WinSetFlag(module->displayWindow, WindowFlagFreeBitmap, false);
     bmp = BmpCreate3c(width, height, 0, module->density, module->depth, false, 0, true, colorTable, &err);
     WinSetField(module->displayWindow, WindowFieldBitmapP, (UIntPtr)bmp);
     BmpSetLittleEndianBits(bmp, module->littleEndian);
@@ -215,14 +222,11 @@ int WinInitModule(UInt16 density, UInt16 width, UInt16 height, UInt16 depth, Boo
     ds = pumpkin_heap_alloc(DrawStateSize, "DrawState");
     encode_drawState(ds, &module->drawState);
     WinSetField(module->displayWindow, WindowFieldDrawStateP, (UIntPtr)ds);
-    WinDirectAccessHack(module->displayWindow, width, height);
+    WinDirectAccessHack(module->displayWindow);
     debug(DEBUG_TRACE, "Window", "WinInitModule display %s", WinGetDescr(module->displayWindow, buf, sizeof(buf)));
   }
 
-  for (entry = 0; entry < UILastColorTableEntry; entry++) {
-    UIColorGetDefaultTableEntryRGB(entry, &module->uiColor[entry]);
-    UIColorSetTableEntry(entry, &module->uiColor[entry]);
-  }
+  UIColorResetTable(depth);
 
   module->activeWindow = module->displayWindow;
   module->drawWindow = module->displayWindow;
@@ -239,7 +243,7 @@ void *WinReinitModule(void *module) {
     pumpkin_set_local_storage(win_key, module);
   } else {
     old = (win_module_t *)pumpkin_get_local_storage(win_key);
-    WinInitModule(old->density, old->width, old->height, old->depth0, old->littleEndian, NULL);
+    WinInitModule(old->density, old->width, old->height, old->maxDepth, old->littleEndian, NULL);
   }
 
   return old;
@@ -320,11 +324,16 @@ static void pointFrom(win_module_t *module, UInt16 density, Coord *x, Coord *y) 
 
 ColorTableType *WinGetColorTable(Int16 depth) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
+  ColorTableType *colorTable;
 
-  if (depth == 0) depth = module->depth;
+  if (depth == -1) {
+    colorTable = BmpGetColortable(WinGetBitmap(module->displayWindow));
+    if (colorTable) return colorTable;
+  }
+
+  if (depth <= 0) depth = module->depth;
 
   switch (depth) {
-    case -1: return BmpGetColortable((BitmapType *)WinGetField(module->displayWindow, WindowFieldBitmapP));
     case  1: return module->colorTable1;
     case  2: return module->colorTable2;
     case  4: return module->colorTable4;
@@ -348,7 +357,8 @@ char *WinGetDescr(WinHandle wh, char *buf, UInt16 size) {
     active = wh == module->activeWindow ? 'a' : '.';
     draw = wh == module->drawWindow ? 'w' : '.';
     display = wh == module->displayWindow ? 'd' : '.';
-    StrNPrintF(buf, size-1, "%08X_%s (%c%c%c)", (uint8_t *)wh - ram, BmpGetDescr((BitmapType *)WinGetField(wh, WindowFieldBitmapP), bmpBuf, sizeof(bmpBuf)), active, draw, display);
+    //StrNPrintF(buf, size-1, "%08X_%s (%c%c%c)", (uint8_t *)wh - ram, BmpGetDescr((BitmapType *)WinGetField(wh, WindowFieldBitmapP), bmpBuf, sizeof(bmpBuf)), active, draw, display);
+    StrNPrintF(buf, size-1, "%08X_%s (%c%c%c)", ptr2addr(ram, wh), BmpGetDescr((BitmapType *)WinGetField(wh, WindowFieldBitmapP), bmpBuf, sizeof(bmpBuf)), active, draw, display);
   } else {
     StrNCopy(buf, "null", size-1);
   }
@@ -356,95 +366,148 @@ char *WinGetDescr(WinHandle wh, char *buf, UInt16 size) {
   return buf;
 }
 
-WinHandle WinCreateWindow(const RectangleType *bounds, FrameType frame, Boolean modal, Boolean focusable, UInt16 *error) {
-  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  UInt8 *ds;
-  WinHandle wh;
+WinHandle WinCreateWindow(const RectangleType *boundsP, FrameType frame, Boolean modal, Boolean focusable, UInt16 *error) {
+  WinHandle newWinHandle;
 
-  debug(DEBUG_TRACE, "Window", "WinCreateWindow frame %d modal %d focusable %d bounds (%d,%d,%d,%d)",
-    frame, modal, focusable, bounds->topLeft.x, bounds->topLeft.y, bounds->extent.x, bounds->extent.y);
+  if (error) *error = errNone;
 
-  // uses the bitmap and drawing state of the current draw window
-  // windows created by this routine draw to the display
-  if ((wh = WinCreateBitmapWindow(WinGetBitmap(WinGetDisplayWindow()), error)) != NULL) {
-    WinSetField(wh, WindowFieldWindowBoundsX, bounds->topLeft.x);
-    WinSetField(wh, WindowFieldWindowBoundsY, bounds->topLeft.y);
-    WinSetField(wh, WindowFieldFrameType, frame);
-    WinSetFlag(wh, WindowFlagModal, modal);
-    WinSetFlag(wh, WindowFlagFocusable, focusable);
-    ds = pumpkin_heap_alloc(DrawStateSize, "DrawState");
-    encode_drawState(ds, &module->drawState);
-    WinSetField(wh, WindowFieldDrawStateP, (UIntPtr)ds);
+  if ((newWinHandle = pumpkin_heap_alloc(WINDOW_STRUCT_SIZE, "Window")) == NULL) {
+    *error = sysErrNoFreeResource;
+    return NULL;
   }
 
-  return wh;
+  RctSetWinFromRect(boundsP, newWinHandle);
+
+  WinSetFlag(newWinHandle, WindowFlagModal, modal);
+  WinSetFlag(newWinHandle, WindowFlagFocusable, focusable);
+  WinSetField(newWinHandle, WindowFieldFrameType, frame);
+
+  WinInitializeWindow(newWinHandle);
+
+  //WinAddWindow(newWinHandle);
+
+  return newWinHandle;
 }
 
 WinHandle WinCreateBitmapWindow(BitmapType *bitmapP, UInt16 *error) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  WinHandle wh = NULL;
+  WinHandle savedDrawWinH;
+  WinHandle newWinHandle;
   Coord width, height;
-  UInt8 *ds;
-  char buf[64];
-  Err err = sysErrNoFreeResource;
+  UInt16 density;
+  Boolean compressed, forScreen;
 
-  if (bitmapP) {
-    BmpGetDimensions(bitmapP, &width, &height, NULL);
-
-    if ((wh = pumpkin_heap_alloc(WINDOW_STRUCT_SIZE, "Window")) != NULL) {
-      WinSetField(wh, WindowFieldBitmapP, (UIntPtr)bitmapP);
-      WinSetFlag(wh, WindowFlagFreeBitmap, false);
-      WinSetField(wh, WindowFieldClippingBoundsX1, 0);
-      WinSetField(wh, WindowFieldClippingBoundsX2, width - 1);
-      WinSetField(wh, WindowFieldClippingBoundsY1, 0);
-      WinSetField(wh, WindowFieldClippingBoundsY2, height - 1);
-      if (BmpGetDensity(bitmapP) == kDensityDouble) {
-        width >>= 1;
-        height >>= 1;
-      }
-      ds = pumpkin_heap_alloc(DrawStateSize, "DrawState");
-      encode_drawState(ds, &module->drawState);
-      WinSetField(wh, WindowFieldDrawStateP, (UIntPtr)ds);
-      RctSetWinFromValues(wh, 0, 0, width, height);
-      WinDirectAccessHack(wh, width, height);
-      debug(DEBUG_TRACE, "Window", "WinCreateBitmapWindow %s", WinGetDescr(wh, buf, sizeof(buf)));
-      err = errNone;
-    }
+  if (!bitmapP) {
+    if (error) *error = sysErrParamErr;
+    return NULL;
   }
 
-  if (error) *error = err;
+  compressed = BmpGetCommonFlag(bitmapP, BitmapFlagCompressed);
+  forScreen = BmpGetCommonFlag(bitmapP, BitmapFlagForScreen);
+  BmpGetDimensions(bitmapP, &width, &height, NULL);
+  BmpSetLittleEndianBits(bitmapP, module->littleEndian);
 
-  return wh;
+  if (width <= 0 || height <= 0 || compressed || forScreen) {
+    debug(DEBUG_ERROR, "Window", "WinCreateBitmapWindow invalid bitmap width=%d height=%d compressed=%d forScreen=%d",
+      width, height, compressed, forScreen);
+    if (error) *error = sysErrParamErr;
+    return NULL;
+  }
+
+  density = BmpGetDensity(bitmapP);
+  if (density == kDensityDouble) {
+    width >>= 1;
+    height >>= 1;
+  }
+
+  if ((newWinHandle = pumpkin_heap_alloc(WINDOW_STRUCT_SIZE, "Window")) == NULL) {
+    if (error) *error = sysErrNoFreeResource;
+    return NULL;
+  }
+
+  WinSetFlag(newWinHandle, WindowFlagFormat, 1);
+  WinSetFlag(newWinHandle, WindowFlagOffscreen, 1);
+  WinSetFlag(newWinHandle, WindowFlagFreeBitmap, 0);
+
+  WinSetField(newWinHandle, WindowFieldWindowBoundsW, width);
+  WinSetField(newWinHandle, WindowFieldWindowBoundsH, height);
+  WinSetField(newWinHandle, WindowFieldBitmapP, (UIntPtr)bitmapP);
+  WinSetField(newWinHandle, WindowFieldDrawStateP, (UIntPtr)&module->drawState);
+
+  //WinAddWindow(newWinHandle);
+
+  savedDrawWinH = WinSetDrawWindow(newWinHandle);
+  WinResetClip();
+  WinSetDrawWindow(savedDrawWinH);
+
+  WinDirectAccessHack(newWinHandle);
+
+  if (error) *error = errNone;
+
+  return newWinHandle;
 }
 
 void WinDeleteWindow(WinHandle winHandle, Boolean eraseIt) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  BitmapType *bitmapP;
-  uint8_t *p;
-  char buf[64];
+  WinHandle  savedDrawWinH;
+  BitmapType *bmp;
+  RectangleType frameRect;
 
-  if (winHandle) {
-    debug(DEBUG_TRACE, "Window", "WinDeleteWindow %s", WinGetDescr(winHandle, buf, sizeof(buf)));
-    if (module->drawWindow == winHandle) {
-      module->drawWindow = module->displayWindow;
-    }
-    if (module->activeWindow == winHandle) {
-      module->activeWindow = module->displayWindow;
-    }
-    bitmapP = WinGetBitmap(winHandle);
-    if (bitmapP && WinGetFlag(winHandle, WindowFlagFreeBitmap)) {
-      debug(DEBUG_TRACE, "Window", "WinDeleteWindow BmpDelete %p", bitmapP);
-      BmpDelete(bitmapP);
-    }
-    p = (uint8_t *)WinGetField(winHandle, WindowFieldDrawStateP);
-    if (p) pumpkin_heap_free(p, "DrawState");
-    pumpkin_heap_free(winHandle, "Window");
+  if (winHandle == module->displayWindow) {
+    debug(DEBUG_ERROR, "Window", "can not delete the display window");
+    return;
   }
+
+  if (winHandle == module->drawWindow) {
+    WinSetDrawWindow(module->displayWindow);
+  }
+
+  if (winHandle == module->activeWindow) {
+    //ExitWindowID = winH;
+    module->activeWindow = 0;
+  }
+
+  // If the eraseIt parameter is true and the window is on screen, erase
+  // the window and its frame.
+  if (!WinGetFlag(winHandle, WindowFlagOffscreen) && eraseIt) {
+    WinGetWindowFrameRect(winHandle, &frameRect);
+    savedDrawWinH = WinSetDrawWindow(module->displayWindow);
+    WinEraseRectangle(&frameRect, 0);
+    WinSetDrawWindow(savedDrawWinH);
+  }
+
+  //WinRemoveWindow(winH);
+
+  // free the bitmapP if allocated dynamically by WinCreateOffscreenWindow
+  bmp = WinGetBitmap(winHandle);
+  if (bmp && WinGetFlag(winHandle, WindowFlagFreeBitmap)) {
+    BmpDelete(bmp);
+  }
+
+  pumpkin_heap_free(winHandle, "Window");
 }
 
 void WinInitializeWindow(WinHandle winHandle) {
-  // system use only
-  debug(DEBUG_ERROR, "Window", "WinInitializeWindow not implemented");
+  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
+  WinHandle savedDrawWindow;
+
+  // We set the bitmapP pointer to be the same as the display window's
+  // bitmapP pointer which is the screen driver's bitmap. Since the
+  // screen driver's bitmap has the forDriver flag set, it won't get
+  // disposed of by WinDeleteWindow.
+
+  if (WinGetFlag(winHandle, WindowFlagOffscreen)) {
+    debug(DEBUG_ERROR, "Window", "WinInitializeWindow is internal only");
+    return;
+  }
+
+  WinSetField(winHandle, WindowFieldBitmapP, WinGetField(module->displayWindow, WindowFieldBitmapP));
+  WinSetField(winHandle, WindowFieldDrawStateP, WinGetField(module->displayWindow, WindowFieldDrawStateP));
+  WinDirectAccessHack(winHandle);
+
+  savedDrawWindow = WinSetDrawWindow(winHandle);
+  WinResetClip();
+  WinSetDrawWindow(savedDrawWindow);
 }
 
 void WinAddWindow(WinHandle winHandle) {
@@ -465,6 +528,9 @@ void WinMoveWindowAddr(WindowType *oldLocationP, WindowType *newLocationP) {
 void WinSetActiveWindow(WinHandle winHandle) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   module->activeWindow = winHandle;
+  if (WinGetFlag(winHandle, WindowFlagOffscreen)) {
+    debug(DEBUG_INFO, "Window", "WinSetActiveWindow on offscreen window %p", winHandle);
+  }
 }
 
 WinHandle WinSetDrawWindow(WinHandle winHandle) {
@@ -472,7 +538,9 @@ WinHandle WinSetDrawWindow(WinHandle winHandle) {
   WinHandle prev = module->drawWindow;
   char buf[64];
 
-  module->drawWindow = winHandle;
+  // OS versions before 3.5 allowed you to use NULL as a parameter to
+  // this function to set the draw window to the display window
+  module->drawWindow = winHandle ? winHandle : module->displayWindow;
   debug(DEBUG_TRACE, "Window", "WinSetDrawWindow %s", WinGetDescr(module->drawWindow, buf, sizeof(buf)));
 
   return prev;
@@ -490,22 +558,24 @@ WinHandle WinGetActiveWindow(void) {
 
 WinHandle WinGetDisplayWindow(void) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  return module->displayWindow;
+  return module ? module->displayWindow : NULL;
 }
 
 WinHandle WinGetFirstWindow(void) {
-  debug(DEBUG_ERROR, "Window", "WinGetFirstWindow not implemented");
-  return NULL;
+  // XXX not the real implementation
+  return WinGetDisplayWindow();
 }
 
 void WinEnableWindow(WinHandle winHandle) {
-  // system use only
-  debug(DEBUG_ERROR, "Window", "WinEnableWindow not implemented");
+  if (winHandle) {
+    WinSetFlag(winHandle, WindowFlagEnabled, 1);
+  }
 }
 
 void WinDisableWindow(WinHandle winHandle) {
-  // system use only
-  debug(DEBUG_ERROR, "Window", "WinDisableWindow not implemented");
+  if (winHandle) {
+    WinSetFlag(winHandle, WindowFlagEnabled, 0);
+  }
 }
 
 Int16 WinGetBorderRect(WinHandle wh, RectangleType *rect) {
@@ -591,26 +661,11 @@ void WinRestoreBits(WinHandle winHandle, Coord destX, Coord destY) {
 }
 
 void WinSetDisplayExtent(Coord extentX, Coord extentY) {
-  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  BitmapType *bitmapP, *newBitmapP;
-  Err err;
+  UInt32 width, height;
 
-  pointFrom(module, module->density, &extentX, &extentY);
-  module->width = extentX;
-  module->height = extentY;
-
-  WinSetField(module->displayWindow, WindowFieldWindowBoundsW, module->width/2);
-  WinSetField(module->displayWindow, WindowFieldWindowBoundsH, module->height/2);
-  bitmapP = WinGetBitmap(module->displayWindow);
-  //newBitmapP = BmpCreate3(module->width, module->height, 0, module->density, module->depth, false, 0, BmpGetColortable(bitmapP), &err);
-  newBitmapP = BmpCreate3c(module->width, module->height, 0, module->density, module->depth, false, 0, true, BmpGetColortable(bitmapP), &err);
-  if (bitmapP) {
-    BmpSetLittleEndianBits(newBitmapP, module->littleEndian);
-    debug(DEBUG_TRACE, "Window", "WinSetDisplayExtent BmpDelete %p", bitmapP);
-    BmpDelete(bitmapP);
-  }
-  WinSetField(module->displayWindow, WindowFieldBitmapP, (UIntPtr)newBitmapP);
-  WinDirectAccessHack(module->displayWindow, module->width/2, module->height/2);
+  width = extentX;
+  height = extentY;
+  WinScreenMode(winScreenModeSet, &width, &height, NULL, NULL);
 }
 
 void WinGetDisplayExtent(Coord *extentX, Coord *extentY) {
@@ -645,37 +700,24 @@ void WinGetBounds(WinHandle winH, RectangleType *rP) {
 void WinSetBounds(WinHandle winHandle, const RectangleType *rP) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   RectangleType rect, *r;
-  BitmapType *bmp, *old;
-  UInt32 density, depth;
   Coord width, height;
   UInt16 prevCoordSys;
-  Err err;
 
-  if (winHandle && rP && (rP->extent.x  != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsW) || rP->extent.y  != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsH) ||
-                          rP->topLeft.x != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsX) || rP->topLeft.y != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsY))) {
+  if (winHandle && rP &&
+      (rP->extent.x  != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsW) || rP->extent.y  != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsH) ||
+       rP->topLeft.x != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsX) || rP->topLeft.y != (Coord)WinGetField(winHandle, WindowFieldWindowBoundsY))) {
+
     MemMove(&rect, rP, sizeof(RectangleType));
     WinUnscaleRectangle(&rect);
     r = &rect;
     RctSetWinFromRect(r, winHandle);
+    WinDirectAccessHack(winHandle);
     width = (Coord)WinGetField(winHandle, WindowFieldWindowBoundsW);
     height = (Coord)WinGetField(winHandle, WindowFieldWindowBoundsH);
     prevCoordSys = WinSetCoordinateSystem(module->density == kDensityDouble ? kCoordinatesDouble : kCoordinatesStandard);
     width = WinScaleCoord(width, false);
     height = WinScaleCoord(height, false);
     WinSetCoordinateSystem(prevCoordSys);
-    WinScreenGetAttribute(winScreenDensity, &density);
-    WinScreenMode(winScreenModeGetDefaults, NULL, NULL, &depth, NULL);
-    old = (BitmapType *)WinGetField(winHandle, WindowFieldBitmapP);
-    //bmp = BmpCreate3(width, height, 0, density, depth, false, 0, BmpGetColortable(old), &err);
-    bmp = BmpCreate3c(width, height, 0, density, depth, false, 0, true, BmpGetColortable(old), &err);
-    if (bmp) {
-      BmpSetLittleEndianBits(bmp, module->littleEndian);
-      WinSetField(winHandle, WindowFieldBitmapP, (UIntPtr)bmp);
-      debug(DEBUG_TRACE, "Window", "WinSetBounds BmpDelete %p", old);
-      BmpDelete(old);
-    }
-    WinDirectAccessHack(winHandle, (Coord)WinGetField(winHandle, WindowFieldWindowBoundsW), (Coord)WinGetField(winHandle, WindowFieldWindowBoundsH));
-
     RctSetRectangle(&rect, 0, 0, width, height);
     WinSetClipingBounds(winHandle, &rect);
   }
@@ -933,7 +975,10 @@ static void WinPutBit(UInt32 b, WinHandle wh, Coord x, Coord y, WinDrawOperation
 }
 
 static void WinCopyBit(BitmapType *src, Coord sx, Coord sy, WinHandle wh, Coord dx, Coord dy, WinDrawOperation mode, Boolean dbl, Boolean text, UInt32 tc, UInt32 bc, Boolean update) {
-  BmpCopyBit(src, sx, sy, WinGetBitmap(wh), dx, dy, mode, dbl, text, tc, bc);
+  BitmapType *bmp;
+
+  bmp = WinGetBitmap(wh);
+  BmpCopyBit(src, sx, sy, bmp, dx, dy, mode, dbl, text, tc, bc);
   if (update) {
     int i = dbl ? 1 : 0;
     WinDirtyRegion(wh, dx, dy, dx+i, dy+i);
@@ -952,29 +997,27 @@ static void WinPutBitDisplay(win_module_t *module, WinHandle wh, Coord x, Coord 
   if (wh) {
     cx = x;
     cy = y;
-    bmp = (BitmapType *)WinGetField(wh, WindowFieldBitmapP);
-    pointTo(module, BmpGetDensity(bmp), &cx, &cy);
+    bmp = WinGetBitmap(wh);
+    density = BmpGetDensity(bmp);
+    pointTo(module, density, &cx, &cy);
 
     if (CLIPW_OK(wh, cx, cy)) {
-      display = wh == module->displayWindow || WinGetField(wh, WindowFieldBitmapP) == WinGetField(module->displayWindow, WindowFieldBitmapP);
-      dbl = BmpGetDensity(bmp) == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard;
-      WinPutBit(windowColor, wh, cx, cy, mode, dbl, wh == module->activeWindow || display);
+      display = wh == module->displayWindow || bmp == WinGetBitmap(module->displayWindow);
+      dbl = density == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard;
 
-      if (wh == module->activeWindow && !display) {
-        cx = x;
-        cy = y;
-        bmp = (BitmapType *)WinGetField(module->displayWindow, WindowFieldBitmapP);
-        density = BmpGetDensity(bmp);
-        pointTo(module, density, &cx, &cy);
+      if (WinGetFlag(wh, WindowFlagOffscreen)) {
+        x0 = y0 = 0;
+      } else {
         x0 = (Coord)WinGetField(wh, WindowFieldWindowBoundsX);
         y0 = (Coord)WinGetField(wh, WindowFieldWindowBoundsY);
-        if (density == kDensityDouble) {
+        if (density == kDensityDouble ||
+           (module->drawState.coordinateSystem == kCoordinatesNative && module->density == kDensityDouble)) {
           x0 <<= 1;
           y0 <<= 1;
         }
-        dbl = density == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard;
-        WinPutBit(displayColor, module->displayWindow, x0 + cx, y0 + cy, mode, dbl, false);
       }
+
+      WinPutBit(windowColor, wh, x0 + cx, y0 + cy, mode, dbl, wh == module->activeWindow || display);
     }
   } else {
     debug(DEBUG_ERROR, "Window", "WinPutBitDisplay null wh");
@@ -1421,18 +1464,7 @@ void WinEraseRectangle(const RectangleType *rP, UInt16 cornerDiam) {
 }
 
 void WinInvertRectangle(const RectangleType *rP, UInt16 cornerDiam) {
-  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  if (rP) {
-    debug(DEBUG_TRACE, "Window", "WinInvertRectangle([%d, %d, %d, %d], %d)",
-      rP->topLeft.x, rP->topLeft.y, rP->extent.x, rP->extent.y, cornerDiam);
-    invertPrefix(winInvert);
-    RectangleType rect;
-    MemMove(&rect, rP, sizeof(RectangleType));
-    if (!isDouble) WinScaleRectangle(&rect);
-    if (!isDouble) cornerDiam = WinScaleCoord(cornerDiam, false);
-    WinPaintRectangleF(&rect, 1, cornerDiam, true, false);
-    invertSuffix();
-  }
+  WinInvertRect((RectangleType *)rP, cornerDiam);
 }
 
 void WinFillLine(Coord x1, Coord y1, Coord x2, Coord y2) {
@@ -1573,17 +1605,20 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
   UInt32 srcSize, dstSize, pixelMul, pixelDiv, srcLineSize, dstLineSize, srcOffset, dstOffset, len;
   RectangleType srcRect, dstRect, aux, clip, intersection, *dirtyRect;
   AbsRectType absr;
-  UInt16 depth, srcRowBytes, dstRowBytes;
+  UInt16 srcDepth, srcRowBytes, srcDensity, dstDepth, dstRowBytes, dstDensity;
   Boolean clipping, display;
   Coord srcWidth, srcHeight, dstWidth, dstHeight, dx, dy, y;
   UInt8 *srcBits, *dstBits;
 
   MemMove(&srcRect, rect, sizeof(RectangleType));
   dstBmp = WinGetBitmap(dst);
-  depth = BmpGetBitDepth(srcBmp);
+  srcDensity = BmpGetDensity(srcBmp);
+  dstDensity = BmpGetDensity(dstBmp);
+  srcDepth = BmpGetBitDepth(srcBmp);
+  dstDepth = BmpGetBitDepth(dstBmp);
   dirtyRect = NULL;
 
-  switch (depth) {
+  switch (srcDepth) {
     case  1:
       pixelMul = 1;
       pixelDiv = 8;
@@ -1600,16 +1635,16 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
     case 16:
     case 24:
     case 32:
-      pixelMul = depth >> 3;
+      pixelMul = srcDepth >> 3;
       pixelDiv = 1;
       break;
     default:
       // not supported
-      debug(DEBUG_ERROR, "Window", "WinCopyBitmap invalid depth %u", depth);
+      debug(DEBUG_ERROR, "Window", "WinCopyBitmap invalid depth %u", srcDepth);
       return;
   }
 
-  if (BmpGetDensity(srcBmp) == BmpGetDensity(dstBmp) && depth == BmpGetBitDepth(dstBmp)) {
+  if (srcDensity == dstDensity && srcDepth == dstDepth) {
     BmpGetSizes(srcBmp, &srcSize, NULL);
     BmpGetSizes(dstBmp, &dstSize, NULL);
     srcBits = BmpGetBits(srcBmp);
@@ -1713,10 +1748,21 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
 
       if (dstRect.extent.x > 0 && dstRect.extent.y > 0) {
         dirtyRect = &dstRect;
+        Coord x0 = (Coord)WinGetField(dst, WindowFieldWindowBoundsX);
+        Coord y0 = (Coord)WinGetField(dst, WindowFieldWindowBoundsY);
+        if (dstDensity == kDensityDouble ||
+           (module->drawState.coordinateSystem == kCoordinatesNative && module->density == kDensityDouble)) {
+          x0 <<= 1;
+          y0 <<= 1;
+        }
 
         if (srcWidth == dstWidth &&
             srcRect.topLeft.x == 0 && srcRect.extent.x == srcWidth &&
-            dstRect.topLeft.x == 0 && dstRect.extent.x == dstWidth) {
+            dstRect.topLeft.x == 0 && dstRect.extent.x == dstWidth &&
+            ((srcWidth * pixelMul) / pixelDiv) == srcRowBytes) {
+
+          dstRect.topLeft.x += x0;
+          dstRect.topLeft.y += y0;
 
           // copy a full width rectangle (2nd best case)
           srcLineSize = (srcWidth * pixelMul) / pixelDiv;
@@ -1728,6 +1774,7 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
           MemMove(dstBits, srcBits, len);
 
         } else {
+
           // copy an arbitraty rectangle (generic case)
           if (srcRect.topLeft.y < 0) {
             srcRect.extent.y += srcRect.topLeft.y;
@@ -1742,6 +1789,8 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
             dstLineSize = dstRowBytes;
             len = (srcRect.extent.x * pixelMul) / pixelDiv;
             if (srcBmp == dstBmp && dstRect.topLeft.y > srcRect.topLeft.y) {
+              dstRect.topLeft.x += x0;
+              dstRect.topLeft.y += y0;
               srcOffset = (srcRect.topLeft.y + srcRect.extent.y) * srcLineSize + (srcRect.topLeft.x * pixelMul) / pixelDiv;
               dstOffset = (dstRect.topLeft.y + dstRect.extent.y) * dstLineSize + (dstRect.topLeft.x * pixelMul) / pixelDiv;
               srcBits += srcOffset;
@@ -1752,6 +1801,8 @@ void WinCopyBitmap(BitmapType *srcBmp, WinHandle dst, RectangleType *rect, Coord
                 MemMove(dstBits, srcBits, len);
               }
             } else {
+              dstRect.topLeft.x += x0;
+              dstRect.topLeft.y += y0;
               srcOffset = srcRect.topLeft.y * srcLineSize + (srcRect.topLeft.x * pixelMul) / pixelDiv;
               dstOffset = dstRect.topLeft.y * dstLineSize + (dstRect.topLeft.x * pixelMul) / pixelDiv;
               srcBits += srcOffset;
@@ -1806,11 +1857,11 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
   BitmapType *windowBitmap, *displayBitmap;
   RectangleType srcRect;
   UInt16 windowDensity, bitmapDensity, displayDensity, bitmapDepth, windowDepth, displayDepth;
-  UInt32 tcw, bcw, tcd, bcd, transparentValue, t1, t2;
+  UInt32 tcw, bcw, transparentValue, t1, t2;
   Coord i, j, iw, id, remwx, remwy, remdx, remdy;
   Coord x1, y1, x2, y2, wx, wy, dx, dy, dx0, wx0, x0, y0;
   BitmapCompressionType compression;
-  Boolean windowEndianness, bitmapEndianness, displayEndianness, bitmapTransp, blitDisplay, delete, dblw, dbld, hlfw, hlfd, display, scaleBitmapOff, ok;
+  Boolean windowEndianness, bitmapEndianness, displayEndianness, bitmapTransp, delete, dblw, dbld, hlfw, hlfd, display, scaleBitmapOff, ok;
   char wbuf[64], bbuf[32];
 
   if (bitmapP && wh && rect) {
@@ -1823,7 +1874,6 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
     displayDepth = BmpGetBitDepth(displayBitmap);
     displayDensity = BmpGetDensity(displayBitmap);
     displayEndianness = BmpGetLittleEndianBits(displayBitmap);
-    blitDisplay = wh == module->activeWindow && wh != module->displayWindow;
 
     scaleBitmapOff = (module->drawState.scalingMode & kBitmapScalingOff) != 0;
 
@@ -1844,12 +1894,7 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
     x0 = (Coord)WinGetField(wh, WindowFieldWindowBoundsX);
     y0 = (Coord)WinGetField(wh, WindowFieldWindowBoundsY);
 
-    if (scaleBitmapOff) {
-      wx = x;
-      wy = y;
-      dx = x;
-      dy = y;
-    } else {
+    if (!scaleBitmapOff) {
       if (bitmapDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
         module->drawState.coordinateSystem = kCoordinatesDouble;
         WinScaleRectangle(&srcRect);
@@ -1857,37 +1902,37 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
       } else if (bitmapDensity == kDensityLow && module->drawState.coordinateSystem == kCoordinatesDouble) {
         WinUnscaleRectangle(&srcRect);
       }
+    }
 
-      if (windowDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
-        module->drawState.coordinateSystem = kCoordinatesDouble;
-        wx = WinScaleCoord(x, false);
-        wy = WinScaleCoord(y, false);
-        module->drawState.coordinateSystem = kCoordinatesStandard;
-      } else if (windowDensity == kDensityLow && module->drawState.coordinateSystem == kCoordinatesDouble) {
-        wx = WinUnscaleCoord(x, false);
-        wy = WinUnscaleCoord(y, false);
-      } else {
-        wx = x;
-        wy = y;
-      }
+    if (windowDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
+      module->drawState.coordinateSystem = kCoordinatesDouble;
+      wx = WinScaleCoord(x, false);
+      wy = WinScaleCoord(y, false);
+      module->drawState.coordinateSystem = kCoordinatesStandard;
+    } else if (windowDensity == kDensityLow && module->drawState.coordinateSystem == kCoordinatesDouble) {
+      wx = WinUnscaleCoord(x, false);
+      wy = WinUnscaleCoord(y, false);
+    } else {
+      wx = x;
+      wy = y;
+    }
 
-      if (displayDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
-        module->drawState.coordinateSystem = kCoordinatesDouble;
-        dx = WinScaleCoord(x, false);
-        dy = WinScaleCoord(y, false);
-        module->drawState.coordinateSystem = kCoordinatesStandard;
-      } else if (displayDensity == kDensityLow && module->drawState.coordinateSystem == kCoordinatesDouble) {
-        dx = WinUnscaleCoord(x, false);
-        dy = WinUnscaleCoord(y, false);
-      } else {
-        dx = x;
-        dy = y;
-      }
+    if (displayDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
+      module->drawState.coordinateSystem = kCoordinatesDouble;
+      dx = WinScaleCoord(x, false);
+      dy = WinScaleCoord(y, false);
+      module->drawState.coordinateSystem = kCoordinatesStandard;
+    } else if (displayDensity == kDensityLow && module->drawState.coordinateSystem == kCoordinatesDouble) {
+      dx = WinUnscaleCoord(x, false);
+      dy = WinUnscaleCoord(y, false);
+    } else {
+      dx = x;
+      dy = y;
+    }
 
-      if (displayDensity == kDensityDouble) {
-        x0 <<= 1;
-        y0 <<= 1;
-      }
+    if (displayDensity == kDensityDouble) {
+      x0 <<= 1;
+      y0 <<= 1;
     }
 
     wx0 = wx;
@@ -1907,15 +1952,12 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
       if (ok) {
         // it is possible to use fast copy
         t1 = sys_get_clock();
-        if (blitDisplay) {
-          WinCopyBitmap(bitmapP, module->displayWindow, &srcRect, x0 + dx, y0 + dy);
-        }
         WinCopyBitmap(bitmapP, wh, &srcRect, wx, wy);
         t2 = sys_get_clock();
-        debug(DEBUG_TRACE, "Window", "WinBlitBitmap fast %uus mode=%d bmp=(%d,%d,%d,%d %s txt=%d) win=(%d,%d %s) cp=%d",
+        debug(DEBUG_TRACE, "Window", "WinBlitBitmap fast %uus mode=%d bmp=(%d,%d,%d,%d %s txt=%d) win=(%d,%d %s)",
           (uint32_t)(t2 - t1),
           mode, srcRect.topLeft.x, srcRect.topLeft.y, srcRect.extent.x, srcRect.extent.y, BmpGetDescr(bitmapP, bbuf, sizeof(bbuf)), text,
-          wx, wy, WinGetDescr(wh, wbuf, sizeof(wbuf)), blitDisplay);
+          wx, wy, WinGetDescr(wh, wbuf, sizeof(wbuf)));
 
         if (delete) BmpDelete(bitmapP);
         return;
@@ -1958,27 +2000,22 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
 
     if (text) {
       tcw = windowDepth  == 16 ? module->textColor565 : module->drawState.textColor;
-      tcd = displayDepth == 16 ? module->textColor565 : module->drawState.textColor;
     } else {
       tcw = windowDepth  == 16 ? module->foreColor565 : module->drawState.foreColor;
-      tcd = displayDepth == 16 ? module->foreColor565 : module->drawState.foreColor;
     }
     bcw = windowDepth  == 16 ? module->backColor565 : module->drawState.backColor;
-    bcd = displayDepth == 16 ? module->backColor565 : module->drawState.backColor;
 
     pumpkin_dirty_region_mode(dirtyRegionBegin);
 
     t1 = sys_get_clock();
     display = wh == module->displayWindow || WinGetField(wh, WindowFieldBitmapP) == WinGetField(module->displayWindow, WindowFieldBitmapP);
+
     for (i = 0; i < srcRect.extent.y; i++) {
       wx = wx0;
       dx = dx0;
       for (j = 0; j < srcRect.extent.x; j++) {
         if (CLIP_OK(x1, x2, y1, y2, wx, wy)) {
-          WinCopyBit(bitmapP, srcRect.topLeft.x + j, srcRect.topLeft.y + i, wh, wx, wy, mode, dblw, text, tcw, bcw, wh == module->activeWindow || display);
-          if (blitDisplay) {
-            WinCopyBit(bitmapP, srcRect.topLeft.x + j, srcRect.topLeft.y + i, module->displayWindow, x0 + dx, y0 + dy, mode, dbld, text, tcd, bcd, false);
-          }
+          WinCopyBit(bitmapP, srcRect.topLeft.x + j, srcRect.topLeft.y + i, wh, x0 + wx, y0 + wy, mode, dblw, text, tcw, bcw, wh == module->activeWindow || display);
         }
         switch (iw) {
           case 0: wx += remwx; remwx = 1-remwx; break;
@@ -2003,35 +2040,15 @@ void WinBlitBitmap(BitmapType *bitmapP, WinHandle wh, const RectangleType *rect,
       }
     }
     t2 = sys_get_clock();
-    debug(DEBUG_TRACE, "Window", "WinBlitBitmap slow %uus mode=%d bmp=(%d,%d,%d,%d %s txt=%d) win=(%d,%d %s) coord=%d dbl=%d cp=%d",
+    debug(DEBUG_TRACE, "Window", "WinBlitBitmap slow %uus mode=%d bmp=(%d,%d,%d,%d %s txt=%d) win=(%d,%d %s) coord=%d dbl=%d",
       (uint32_t)(t2 - t1),
       mode, srcRect.topLeft.x, srcRect.topLeft.y, srcRect.extent.x, srcRect.extent.y, BmpGetDescr(bitmapP, bbuf, sizeof(bbuf)), text,
-      wx, wy, WinGetDescr(wh, wbuf, sizeof(wbuf)), module->drawState.coordinateSystem, dblw, blitDisplay);
+      wx, wy, WinGetDescr(wh, wbuf, sizeof(wbuf)), module->drawState.coordinateSystem, dblw);
 
     pumpkin_dirty_region_mode(dirtyRegionEnd);
     if (delete) BmpDelete(bitmapP);
   }
 }
-
-#if 0
-      if (bitmapDensity == windowDensity && windowDepth == 1 && bitmapDepth > 1 && dither && mode == winPaint && !text) {
-        debug(DEBUG_TRACE, "Window", "WinBlitBitmap dithering %d bpp bitmap", bitmapDepth);
-        surface_t *src = BmpCreateSurfaceBitmap(best);
-        surface_t *dst = BmpCreateSurfaceBitmap(windowBitmap);
-        dstX = x;
-        dstY = y;
-        if (windowDensity == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
-          dstX <<= 1;
-          dstY <<= 1;
-        }
-        surface_dither(dst, dstX, dstY, src, rect->topLeft.x, rect->topLeft.y, rect->extent.x, rect->extent.y, 1);
-        surface_destroy(dst);
-        surface_destroy(src);
-        if (delete) BmpDelete(best);
-        pumpkin_screen_dirty(wh, dstX, dstY, rect->extent.x, rect->extent.y);
-        return;
-      }
-#endif
 
 void WinConvertToDisplay(WinHandle wh, Coord *x, Coord *y) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
@@ -2147,11 +2164,10 @@ static void WinDrawCharsC(uint8_t *chars, Int16 len, Coord x, Coord y, int max) 
   int32_t index;
 
   if (module->drawWindow && chars && len > 0) {
-//debug(1, "XXX", "WinDrawCharsC(\"%.*s\", %d, %d)", len, chars, x, y);
     f = FntGetFontPtr();
     font = FntGetFont();
     // As of PalmOS 3.1 the Euro sign is 0x80, and numeric space was moved from 0x80 to 0x19
-    v10 = (font == stdFont || font == boldFont) && pumpkin_get_osversion() == 10 && !LanguageGet();
+    v10 = (font == stdFont || font == boldFont) && (pumpkin_get_flags() & regFlagOS1Charset) && !LanguageGet();
 
     if (f == NULL) {
       debug(DEBUG_ERROR, "Window", "WinDrawCharsC: FntGetFontPtr returned NULL !");
@@ -2162,12 +2178,10 @@ static void WinDrawCharsC(uint8_t *chars, Int16 len, Coord x, Coord y, int max) 
 
     if (FntGetVersion(f) == 1) {
       density = BmpGetDensity(WinGetBitmap(module->drawWindow));
-//debug(1, "XXX", "WinDrawCharsC font v1 density %d", density);
 
       switch (density) {
         case kDensityLow:
           if (module->drawState.coordinateSystem == kCoordinatesDouble) {
-//debug(1, "XXX", "WinDrawCharsC window density low font density low coord double x:%d->%d, y:%d->%d", x, x>>1, y, y>>1);
             x >>= 1;
             y >>= 1;
           }
@@ -2199,7 +2213,6 @@ static void WinDrawCharsC(uint8_t *chars, Int16 len, Coord x, Coord y, int max) 
       density = BmpGetDensity(WinGetBitmap(module->drawWindow));
       prev = module->drawState.coordinateSystem;
       mult = 0;
-//debug(1, "XXX", "WinDrawCharsC font v2 density %d", density);
 
       switch (density) {
         case kDensityLow:
@@ -2207,12 +2220,10 @@ static void WinDrawCharsC(uint8_t *chars, Int16 len, Coord x, Coord y, int max) 
             index = 0; // low density font
             mult = 1;
             if (module->drawState.coordinateSystem == kCoordinatesDouble) {
-//debug(1, "XXX", "WinDrawCharsC window density low font density low coord double x:%d->%d, y:%d->%d", x, x>>1, y, y>>1);
               x >>= 1;
               y >>= 1;
             }
             WinSetCoordinateSystem(kCoordinatesStandard);
-//debug(1, "XXX", "WinDrawCharsC set coord standard");
           } else {
             index = -1;
           }
@@ -2228,12 +2239,10 @@ static void WinDrawCharsC(uint8_t *chars, Int16 len, Coord x, Coord y, int max) 
           if (index >= 0) {
             mult = 2;
             if (module->drawState.coordinateSystem == kCoordinatesStandard) {
-//debug(1, "XXX", "WinDrawCharsC window density double font density double coord standard x:%d->%d, y:%d->%d", x, x<<1, y, y<<1);
               x <<= 1;
               y <<= 1;
             }
             WinSetCoordinateSystem(kCoordinatesDouble);
-//debug(1, "XXX", "WinDrawCharsC set coord double");
           }
           break;
         default:
@@ -2389,29 +2398,6 @@ IndexedColorType WinGetForeColor(void) {
   return module->drawState.foreColor;
 }
 
-#define setColors(prefix, module, color) { \
-  uint16_t c; \
-  module->prefix##Color565 = rgb565(module->drawState.prefix##ColorRGB.r, module->drawState.prefix##ColorRGB.g, module->drawState.prefix##ColorRGB.b); \
-  switch (module->depth) { \
-    case 1: \
-      module->drawState.prefix##Color = (module->drawState.prefix##ColorRGB.r > 127 && module->drawState.prefix##ColorRGB.g > 127 && module->drawState.prefix##ColorRGB.b > 127) ? 0 : 1; \
-      break; \
-    case 2: \
-      c = (module->drawState.prefix##ColorRGB.r + module->drawState.prefix##ColorRGB.g + module->drawState.prefix##ColorRGB.b) / 3; \
-      c /= 85; \
-      module->drawState.prefix##Color = 3 - c; \
-      break; \
-    case 4: \
-      c = (module->drawState.prefix##ColorRGB.r + module->drawState.prefix##ColorRGB.g + module->drawState.prefix##ColorRGB.b) / 3; \
-      c /= 17; \
-      module->drawState.prefix##Color = 15 - c; \
-      break; \
-    default: \
-      module->drawState.prefix##Color = color; \
-      break; \
-  } \
-}
-
 IndexedColorType WinSetForeColor(IndexedColorType foreColor) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   ColorTableType *colorTable;
@@ -2425,9 +2411,8 @@ IndexedColorType WinSetForeColor(IndexedColorType foreColor) {
 
   if (foreColor >= 0 && foreColor < numEntries) {
     CtbGetEntry(colorTable, foreColor, &module->drawState.foreColorRGB);
-    setColors(fore, module, foreColor);
+    module->drawState.foreColor = foreColor;
     module->foreColor565 = rgb565(module->drawState.foreColorRGB.r, module->drawState.foreColorRGB.g, module->drawState.foreColorRGB.b);
-//debug(1, "XXX", "WinSetForeColor %d 0x%04X %d,%d,%d", module->foreColor, module->foreColor565, module->foreColorRGB.r, module->foreColorRGB.g, module->foreColorRGB.b);
   } else {
     debug(DEBUG_ERROR, "Window", "WinSetForeColor invalid color %d for depth %d (max %d)", foreColor, module->depth, numEntries-1);
   }
@@ -2453,7 +2438,7 @@ IndexedColorType WinSetBackColor(IndexedColorType backColor) {
 
   if (backColor >= 0 && backColor < numEntries) {
     CtbGetEntry(colorTable, backColor, &module->drawState.backColorRGB);
-    setColors(back, module, backColor);
+    module->drawState.backColor = backColor;
     module->backColor565 = rgb565(module->drawState.backColorRGB.r, module->drawState.backColorRGB.g, module->drawState.backColorRGB.b);
   } else {
     debug(DEBUG_ERROR, "Window", "WinSetBackColor invalid color %d for depth %d (max %d)", backColor, module->depth, numEntries-1);
@@ -2475,7 +2460,8 @@ IndexedColorType WinSetTextColor(IndexedColorType textColor) {
 
   if (textColor >= 0 && textColor < numEntries) {
     CtbGetEntry(colorTable, textColor, &module->drawState.textColorRGB);
-    setColors(text, module, textColor);
+    module->drawState.textColor = textColor;
+    module->textColor565 = rgb565(module->drawState.textColorRGB.r, module->drawState.textColorRGB.g, module->drawState.textColorRGB.b);
   } else {
     debug(DEBUG_ERROR, "Window", "WinSetTextColor invalid color %d for depth %d (max %d)", textColor, module->depth, numEntries-1);
   }
@@ -2499,7 +2485,8 @@ void WinSetForeColorRGB(const RGBColorType* newRgbP, RGBColorType* prevRgbP) {
     module->drawState.foreColorRGB.g = newRgbP->g;
     module->drawState.foreColorRGB.b = newRgbP->b;
 
-    setColors(fore, module, module->depth >= 8 ? WinRGBToIndex(&module->drawState.foreColorRGB) : 0);
+    module->drawState.foreColor = WinRGBToIndex(&module->drawState.foreColorRGB);
+    module->foreColor565 = rgb565(module->drawState.foreColorRGB.r, module->drawState.foreColorRGB.g, module->drawState.foreColorRGB.b);
   }
 }
 
@@ -2519,7 +2506,8 @@ void WinSetBackColorRGB(const RGBColorType* newRgbP, RGBColorType* prevRgbP) {
     module->drawState.backColorRGB.g = newRgbP->g;
     module->drawState.backColorRGB.b = newRgbP->b;
 
-    setColors(back, module, module->depth >= 8 ? WinRGBToIndex(&module->drawState.backColorRGB) : 0);
+    module->drawState.backColor = WinRGBToIndex(&module->drawState.backColorRGB);
+    module->backColor565 = rgb565(module->drawState.backColorRGB.r, module->drawState.backColorRGB.g, module->drawState.backColorRGB.b);
   }
 }
 
@@ -2539,7 +2527,8 @@ void WinSetTextColorRGB(const RGBColorType* newRgbP, RGBColorType* prevRgbP) {
     module->drawState.textColorRGB.g = newRgbP->g;
     module->drawState.textColorRGB.b = newRgbP->b;
 
-    setColors(text, module, module->depth >= 8 ? WinRGBToIndex(&module->drawState.textColorRGB) : 0);
+    module->drawState.textColor = WinRGBToIndex(&module->drawState.textColorRGB);
+    module->textColor565 = rgb565(module->drawState.textColorRGB.r, module->drawState.textColorRGB.g, module->drawState.textColorRGB.b);
   }
 }
 
@@ -2707,7 +2696,6 @@ UInt16 WinSetCoordinateSystem(UInt16 coordSys) {
          debug(DEBUG_ERROR, "Window", "WinSetCoordinateSystem %d unsupported", coordSys);
          break;
     }
-//debug(1, "XXX", "WinSetCoordinateSystem new=%d (%d), prev=%d", module->drawState.coordinateSystem, coordSys, prev);
   }
 
   return prev;
@@ -3040,7 +3028,6 @@ void WinScrollRectangle(const RectangleType *rP, WinDirectionType direction, Coo
   if (module->drawWindow && rP && vacatedP && distance > 0) {
       switch (direction) {
         case winUp:
-//debug(1, "XXX", "WinScrollRectangle %p (%d,%d,%d,%d) %d", module->drawWindow, rP->topLeft.x, rP->topLeft.y, rP->extent.x, rP->extent.y, distance);
           RctSetRectangle(&rect, rP->topLeft.x, rP->topLeft.y + distance, rP->extent.x, rP->extent.y - distance);
           if (rect.extent.y > 0) WinCopyRectangle(module->drawWindow, module->drawWindow, &rect, rP->topLeft.x, rP->topLeft.y, winPaint);
           RctSetRectangle(vacatedP, rP->topLeft.x, rP->topLeft.y + rP->extent.y - distance, rP->extent.x, distance);
@@ -3066,87 +3053,53 @@ void WinScrollRectangle(const RectangleType *rP, WinDirectionType direction, Coo
 
 WinHandle WinCreateOffscreenWindow(Coord width, Coord height, WindowFormatType format, UInt16 *error) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
+  BitmapType *displayBitmap, *newBitmap;
+  WinHandle winHandle;
+  UInt32 transparentValue;
   UInt16 density, depth;
-  BitmapType *bmp;
-  RectangleType rect;
-  WinHandle wh = NULL;
-  UInt8 *ds;
-  char buf[64];
-  Err err = sysErrNoFreeResource;
 
-  if ((wh = pumpkin_heap_alloc(WINDOW_STRUCT_SIZE, "Window")) != NULL) {
-    RctSetWinFromValues(wh, 0, 0, width, height);
-
-    switch (format) {
-      case screenFormat:
-        // The window's bitmap is allocated using the hardware screen's depth, but for backward compatibility the bitmap associated with the
-        // offscreen window is always low density, and the window always uses a coordinate system that directly maps offscreen pixels to coordinates.
-        density = kDensityLow;
-        depth = pumpkin_get_osversion() == 10 ? 1 : module->depth;
-        debug(DEBUG_TRACE, "Window", "WinCreateOffscreenWindow creating low density window (screenFormat)");
-        break;
-      case genericFormat:
-        // Like screenFormat, except that genericFormat offscreen windows do not accept pen input.
-        WinSetFlag(wh, WindowFlagFormat, true);
-        density = kDensityLow;
-        depth = module->depth;
-        debug(DEBUG_TRACE, "Window", "WinCreateOffscreenWindow creating low density window (genericFormat)");
-        break;
-      case nativeFormat:
-      default:
-        // Reflects the actual hardware screen format in all ways, including screen depth, density, and pixel format.
-        // When using this format, the width and height arguments must be specified using the active coordinate system.
-        // PalmOS 5.4 on ARM: with nativeFormat, the window bitmap is LITTLE endian
-        // PumpkinOS on x86 : with nativeFormat, the window bitmap is BIG endian
-        density = module->density;
-        depth = module->depth; // XXX BikeOrDie does not work when using "depth = module->depth0" here
-        if (density == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
-          width <<= 1;
-          height <<= 1;
-        }
-        break;
-    }
-
-    // offscreen windows do not have color tables
-    bmp = BmpCreate3(width, height, 0, density, depth, false, 0, NULL, &err);
-
-    WinSetField(wh, WindowFieldBitmapP, (UIntPtr)bmp);
-    if (bmp) {
-      debug(DEBUG_TRACE, "Window", "WinCreateOffscreenWindow %s format %d", WinGetDescr(wh, buf, sizeof(buf)), format);
-      BmpSetLittleEndianBits(bmp, module->littleEndian);
-      ds = pumpkin_heap_alloc(DrawStateSize, "DrawState");
-      encode_drawState(ds, &module->drawState);
-      WinSetField(wh, WindowFieldDrawStateP, (UIntPtr)ds);
-      WinSetFlag(wh, WindowFlagOffscreen, true);
-      WinSetFlag(wh, WindowFlagFreeBitmap, true);
-      err = errNone;
-
-      // fill window bitmap with white color
-      IndexedColorType old = WinSetForeColor(0x00);
-      WinHandle p = WinSetDrawWindow(wh);
-      RctSetRectFromWin(&rect, wh);
-      WinDrawRectangle(&rect, 0);
-      WinSetDrawWindow(p);
-      WinSetForeColor(old);
-
-      WinSetField(wh, WindowFieldClippingBoundsX1, 0);
-      WinSetField(wh, WindowFieldClippingBoundsX2, width - 1);
-      WinSetField(wh, WindowFieldClippingBoundsY1, 0);
-      WinSetField(wh, WindowFieldClippingBoundsY2, height - 1);
-      if (density == kDensityDouble) {
-        width >>= 1;
-        height >>= 1;
+  switch (format) {
+    case screenFormat:
+      density = kDensityLow;
+      break;
+    case genericFormat:
+      density = kDensityLow;
+      break;
+    case nativeFormat:
+      density = module->density;
+      if (density == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
+        width <<= 1;
+        height <<= 1;
       }
-      WinDirectAccessHack(wh, width, height);
-    } else {
-      pumpkin_heap_free(wh, "Window");
-      wh = NULL;
-    }
+      break;
+    default:
+      debug(DEBUG_ERROR, "Window", "invalid format %d for WinCreateOffscreenWindow", format);
+      if (error) *error = sysErrParamErr;
+      return NULL;
   }
 
-  if (error) *error = err;
+  displayBitmap = WinGetBitmap(module->displayWindow);
+  depth = BmpGetBitDepth(displayBitmap);
+  if ((newBitmap = BmpCreate3(width, height, 0, density, depth, false, 0, NULL, error)) == NULL) {
+    return NULL;
+  }
 
-  return wh;
+  BmpSetLittleEndianBits(newBitmap, module->littleEndian);
+  if (BmpGetTransparentValue(displayBitmap, &transparentValue)) {
+    BmpSetTransparentValue(newBitmap, transparentValue);
+  }
+
+  if ((winHandle = WinCreateBitmapWindow(newBitmap, error)) == NULL) {
+    BmpDelete(newBitmap);
+    if (error) *error = sysErrNoFreeResource;
+    return NULL;
+  }
+
+  WinSetFlag(winHandle, WindowFlagFormat, format);
+  WinSetFlag(winHandle, WindowFlagFreeBitmap, 1);
+  if (error) *error = errNone;
+
+  return winHandle;
 }
 
 /*
@@ -3170,9 +3123,11 @@ static void broadcastDisplayChange(UInt32 oldDepth, UInt32 newDepth) {
 Err WinPalette(UInt8 operation, Int16 startIndex, UInt16 paletteEntries, RGBColorType *tableP) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   WinHandle wh;
+  BitmapType *bmp;
   ColorTableType *colorTable;
+  RGBColorType rgb;
   UInt16 i, index;
-  UInt16 entry, numEntries;
+  UInt16 depth, entry, numEntries;
   char buf[64];
   Err err = sysErrParamErr;
 
@@ -3182,114 +3137,116 @@ Err WinPalette(UInt8 operation, Int16 startIndex, UInt16 paletteEntries, RGBColo
     debug(DEBUG_TRACE, "Window", "WinPalette drawWindow   %s", WinGetDescr(wh, buf, sizeof(buf)));
     debug(DEBUG_TRACE, "Window", "WinPalette displayWidow %s", WinGetDescr(WinGetDisplayWindow(), buf, sizeof(buf)));
     debug(DEBUG_TRACE, "Window", "WinPalette activeWidow  %s", WinGetDescr(WinGetActiveWindow(), buf, sizeof(buf)));
-    colorTable = BmpGetColortable(WinGetBitmap(wh));
+
+    bmp = WinGetBitmap(wh);
+    depth = BmpGetBitDepth(bmp);
+    colorTable = BmpGetColortable(bmp);
     if (colorTable == NULL) {
       debug(DEBUG_ERROR, "Window", "WinPalette drawWindow colorTable is NULL");
       return winErrPalette;
     }
 
-    if (colorTable) {
-      numEntries = CtbGetNumEntries(colorTable);
+    numEntries = CtbGetNumEntries(colorTable);
 
-      switch (operation) {
-        case winPaletteGet:
-          if (tableP) {
-            if (startIndex == WinUseTableIndexes) {
-              for (i = 0; i < paletteEntries; i++) {
-                index = tableP[i].index;
-                if (index < numEntries) {
-                  CtbGetEntry(colorTable, index, &tableP[i]);
-                  debug(DEBUG_TRACE, "Window", "WinPalette winPaletteGet %d = (%02X,%02X,%02X)", index, tableP[i].r, tableP[i].g, tableP[i].b);
-                }
-              }
-            } else {
-              for (i = 0; i < paletteEntries; i++) {
-                if ((startIndex + i) < numEntries) {
-                  CtbGetEntry(colorTable, startIndex + i, &tableP[i]);
-                  debug(DEBUG_TRACE, "Window", "WinPalette winPaletteGet %d = (%02X,%02X,%02X)", startIndex + i, tableP[i].r, tableP[i].g, tableP[i].b);
-                }
+    switch (operation) {
+      case winPaletteGet:
+        if (tableP) {
+          if (startIndex == WinUseTableIndexes) {
+            for (i = 0; i < paletteEntries; i++) {
+              index = tableP[i].index;
+              if (index < numEntries) {
+                CtbGetEntry(colorTable, index, &tableP[i]);
+                debug(DEBUG_TRACE, "Window", "WinPalette winPaletteGet %3d = (%02X,%02X,%02X)", index, tableP[i].r, tableP[i].g, tableP[i].b);
               }
             }
-            err = errNone;
-          }
-          break;
-
-        // During a set operation, this function broadcasts the
-        // sysNotifyDisplayChangeEvent to notify any interested
-        // observer that the color palette has changed.
-
-        case winPaletteSet:
-          if (tableP && module->depth0 >= 8) {
-            if (startIndex == WinUseTableIndexes) {
-              for (i = 0; i < paletteEntries; i++) {
-                index = tableP[i].index;
-                if (index < numEntries) {
-                  debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSet %d = (%02X,%02X,%02X)", index, tableP[i].r, tableP[i].g, tableP[i].b);
-                  CtbSetEntry(colorTable, index, &tableP[i]);
-                }
-              }
-            } else {
-              for (i = 0; i < paletteEntries; i++) {
-                if ((startIndex + i) >= 0 && (startIndex + i) < numEntries) {
-                  debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSet %d = (%02X,%02X,%02X)", startIndex + i, tableP[i].r, tableP[i].g, tableP[i].b);
-                  CtbSetEntry(colorTable, startIndex + i, &tableP[i]);
-                }
+          } else {
+            for (i = 0; i < paletteEntries; i++) {
+              if ((startIndex + i) < numEntries) {
+                CtbGetEntry(colorTable, startIndex + i, &tableP[i]);
+                debug(DEBUG_TRACE, "Window", "WinPalette winPaletteGet %3d = (%02X,%02X,%02X)", startIndex + i, tableP[i].r, tableP[i].g, tableP[i].b);
               }
             }
-            //broadcastDisplayChange(module->depth, module->depth);
-            pumpkin_dirty_region_mode(dirtyRegionReset);
-            WinDirtyRegion(module->displayWindow, 0, 0, module->width-1, module->height-1);
-            for (entry = 0; entry < UILastColorTableEntry; entry++) {
-              UIColorGetDefaultTableEntryRGB(entry, &module->uiColor[entry]);
-              UIColorSetTableEntry(entry, &module->uiColor[entry]);
-            }
-            err = errNone;
           }
-          break;
+          err = errNone;
+        }
+        break;
 
-        case winPaletteSetToDefault:
-          switch (module->depth) {
-            case 1:
-              CtbSetNumEntries(colorTable, 2);
-              for (i = 0; i < 2; i++) {
-                CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette1[i]);
+      // During a set operation, this function broadcasts the
+      // sysNotifyDisplayChangeEvent to notify any interested
+      // observer that the color palette has changed.
+
+      case winPaletteSet:
+        if (tableP) {
+          if (startIndex == WinUseTableIndexes) {
+            for (i = 0; i < paletteEntries; i++) {
+              index = tableP[i].index;
+              if (index < numEntries) {
+                debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSet %3d = (%02X,%02X,%02X)", index, tableP[i].r, tableP[i].g, tableP[i].b);
+                CtbSetEntry(colorTable, index, &tableP[i]);
               }
-              break;
-            case 2:
-              CtbSetNumEntries(colorTable, 4);
-              for (i = 0; i < 4; i++) {
-                CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette2[i]);
+            }
+          } else {
+            for (i = 0; i < paletteEntries; i++) {
+              if ((startIndex + i) >= 0 && (startIndex + i) < numEntries) {
+                debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSet %3d = (%02X,%02X,%02X)", startIndex + i, tableP[i].r, tableP[i].g, tableP[i].b);
+                CtbSetEntry(colorTable, startIndex + i, &tableP[i]);
               }
-              break;
-            case 4:
-              CtbSetNumEntries(colorTable, 16);
-              for (i = 0; i < 16; i++) {
-                CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette4[i]);
-              }
-              break;
-            default:
-              CtbSetNumEntries(colorTable, 256);
-              for (i = 0; i < 256; i++) {
-                debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSetToDefault %d = (%02X,%02X,%02X)", i,
-                  module->defaultPalette8[i].r, module->defaultPalette8[i].g, module->defaultPalette8[i].b);
-                CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette8[i]);
-              }
-              break;
+            }
           }
+
+          for (entry = 0; entry < UILastColorTableEntry; entry++) {
+            UIColorGetDefaultTableEntryRGB(depth, entry, &rgb);
+            UIColorSetTableEntry(entry, &rgb);
+          }
+
           //broadcastDisplayChange(module->depth, module->depth);
           pumpkin_dirty_region_mode(dirtyRegionReset);
           WinDirtyRegion(module->displayWindow, 0, 0, module->width-1, module->height-1);
-          for (entry = 0; entry < UILastColorTableEntry; entry++) {
-            UIColorGetDefaultTableEntryRGB(entry, &module->uiColor[entry]);
-            UIColorSetTableEntry(entry, &module->uiColor[entry]);
-          }
           err = errNone;
-          break;
+        }
+        break;
+
+      case winPaletteSetToDefault:
+        switch (depth) {
+          case 1:
+            CtbSetNumEntries(colorTable, 2);
+            for (i = 0; i < 2; i++) {
+              CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette1[i]);
+            }
+            break;
+          case 2:
+            CtbSetNumEntries(colorTable, 4);
+            for (i = 0; i < 4; i++) {
+              CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette2[i]);
+            }
+            break;
+          case 4:
+            CtbSetNumEntries(colorTable, 16);
+            for (i = 0; i < 16; i++) {
+              CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette4[i]);
+            }
+            break;
+          default:
+            CtbSetNumEntries(colorTable, 256);
+            for (i = 0; i < 256; i++) {
+              debug(DEBUG_TRACE, "Window", "WinPalette winPaletteSetToDefault %3d = (%02X,%02X,%02X)", i,
+                module->defaultPalette8[i].r, module->defaultPalette8[i].g, module->defaultPalette8[i].b);
+              CtbSetEntry(colorTable, i, (RGBColorType *)&module->defaultPalette8[i]);
+            }
+            break;
+        }
+
+        for (entry = 0; entry < UILastColorTableEntry; entry++) {
+          UIColorGetDefaultTableEntryRGB(depth, entry, &rgb);
+          UIColorSetTableEntry(entry, &rgb);
+        }
+
+        //broadcastDisplayChange(depth, depth);
+        pumpkin_dirty_region_mode(dirtyRegionReset);
+        WinDirtyRegion(module->displayWindow, 0, 0, module->width-1, module->height-1);
+        err = errNone;
+        break;
       }
-    } else {
-      debug(DEBUG_ERROR, "Window", "WinPalette drawWidoww colorTable is NULL");
-      err = winErrPalette;
-    }
   }
 
   return err;
@@ -3351,18 +3308,20 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
   BitmapType *bmp;
   ColorTableType *colorTable = NULL;
   Coord width, height;
-  UInt16 depth, entry;
+  UInt16 depth;
+  UInt8 *ram;
   Err err = sysErrParamErr;
 
   switch (operation) {
     case winScreenModeGetDefaults:
     case winScreenModeGet:
-      // For backward compatibility, when operation is winScreenModeGet or winScreenModeGetDefaults,
-      // a single-density width or height is returned, even if the handheld has a double-density display.
-      width = module->width;
-      height = module->height;
-      pointFrom(module, module->density, &width, &height);
-      if (depthP) *depthP = operation == winScreenModeGet ? module->depth : module->depth0;
+      width = operation == winScreenModeGet ? module->width : module->maxWidth;
+      height = operation == winScreenModeGet ? module->height : module->maxHeight;
+      if (module->density == kDensityDouble && module->drawState.coordinateSystem == kCoordinatesStandard) {
+        width >>= 1;
+        height >>= 1;
+      }
+      if (depthP) *depthP = operation == winScreenModeGet ? module->depth : module->maxDepth;
       if (widthP) *widthP = width;
       if (heightP) *heightP = height;
       if (enableColorP) *enableColorP = true;
@@ -3372,12 +3331,31 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
     case winScreenModeSetToDefaults:
     case winScreenModeSet:
       if (operation == winScreenModeSetToDefaults) {
-        depth = module->depth0;
+        depth = module->maxDepth;
+        width = module->maxWidth;
+        height = module->maxHeight;
       } else {
         depth = depthP ? *depthP : module->depth;
+        width = widthP ? *widthP : module->width;
+        height = heightP ? *heightP : module->height;
       }
 
-      if (depth != module->depth && depth <= module->depth0) {
+      // XXX Elite calls HRWinScreenMode with 160x160, which calls WinScreenMode.
+      // XXX Lemmings calls HRWinScreenMode with 320x320.
+      // XXX PalmVNC, PalmFiction and Elements call WinScreenMode with 320x320.
+      if (module->density == kDensityDouble) {
+        if (width == 160) width <<= 1;
+        if (height == 160) height <<= 1;
+
+        // XXX Magic World sets width=320 and height=256, but still expects
+        // the screen heigth to be 320 (?)
+        if (width == 320 && height < 320) height = 320;
+        if (height == 320 && width < 320) width = 320;
+      }
+
+      if (depth <= module->maxDepth && width <= module->maxWidth && height <= module->maxHeight &&
+         (depth != module->depth || width != module->width || height != module->height)) {
+
         switch (depth) {
           case 1:
             module->drawState.foreColor = 1; // black
@@ -3417,6 +3395,8 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
         }
 
         if (err == errNone) {
+          bmp = WinGetBitmap(module->displayWindow);
+
           CtbGetEntry(colorTable, module->drawState.foreColor, &module->drawState.foreColorRGB);
           CtbGetEntry(colorTable, module->drawState.backColor, &module->drawState.backColorRGB);
           CtbGetEntry(colorTable, module->drawState.textColor, &module->drawState.textColorRGB);
@@ -3425,21 +3405,29 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
             module->legacyDepth = depth;
           }
 
-          BmpDelete((BitmapType *)WinGetField(module->displayWindow, WindowFieldBitmapP));
-          bmp = BmpCreate3c(module->width, module->height, 0, module->density, depth, false, 0, true, colorTable, &err);
-          WinSetField(module->displayWindow, WindowFieldBitmapP, (UIntPtr)bmp);
-          BmpSetLittleEndianBits(bmp, module->littleEndian);
+          module->width = width;
+          module->height = height;
           module->depth = depth;
+
+          BmpSetDimensions(bmp, width, height);
+          BmpSetBitDepth(bmp, depth);
+          pointFrom(module, module->density, &width, &height);
+          WinSetField(module->displayWindow, WindowFieldWindowBoundsW, width);
+          WinSetField(module->displayWindow, WindowFieldWindowBoundsH, height);
+          WinDirectAccessHack(module->displayWindow);
+          ram = pumpkin_heap_base();
+          //put4b((UInt8 *)colorTable - ram, (UInt8 *)bmp, BitmapV3FieldColorTable);
+          put4b(ptr2addr(ram, colorTable), (UInt8 *)bmp, BitmapV3FieldColorTable);
+
+          UIColorResetTable(depth);
+          WinEraseWindow();
+
           pumpkin_dirty_region_mode(dirtyRegionReset);
           WinDirtyRegion(module->displayWindow, 0, 0, module->width-1, module->height-1);
-
-          for (entry = 0; entry < UILastColorTableEntry; entry++) {
-            UIColorGetDefaultTableEntryRGB(entry, &module->uiColor[entry]);
-            UIColorSetTableEntry(entry, &module->uiColor[entry]);
-          }
         }
       } else {
-        debug(DEBUG_TRACE, "Window", "WinScreenMode winScreenModeSet keeping same depth %d", depth);
+        debug(DEBUG_TRACE, "Window", "WinScreenMode winScreenModeSet keeping same settings depth %d %d %d width %d %d %d height %d %d %d",
+          depth, module->depth, module->maxDepth, width, module->width, module->maxWidth, height, module->height, module->maxHeight);
         err = errNone;
       }
       break;
@@ -3448,10 +3436,10 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
       // The position representing a particular bit depth corresponds to the value 2^(bitDepth-1)
       if (depthP) {
         *depthP  = 1 << ( 1 - 1);
-        if (module->depth0 >= 2)  *depthP |= 1 << ( 2 - 1); // 0x0002
-        if (module->depth0 >= 4)  *depthP |= 1 << ( 4 - 1); // 0x0008
-        if (module->depth0 >= 8)  *depthP |= 1 << ( 8 - 1); // 0x0080
-        if (module->depth0 >= 16) *depthP |= 1 << (16 - 1); // 0x8000
+        if (module->maxDepth >=  2) *depthP |= 1 << ( 2 - 1); // 0x0002
+        if (module->maxDepth >=  4) *depthP |= 1 << ( 4 - 1); // 0x0008
+        if (module->maxDepth >=  8) *depthP |= 1 << ( 8 - 1); // 0x0080
+        if (module->maxDepth >= 16) *depthP |= 1 << (16 - 1); // 0x8000
         err = errNone;
       }
       break;
@@ -3473,12 +3461,7 @@ Err WinSetConstraintsSize(WinHandle winH, Coord minH, Coord prefH, Coord maxH, C
   Err err = sysErrParamErr;
 
   if (winH) {
-    //winH->minH = minH;
-    //winH->prefH = prefH;
-    //winH->maxH = maxH;
-    //winH->minW = minW;
-    //winH->prefW = prefW;
-    //winH->maxW = maxW;
+    // XXX not implemented
     err = errNone;
   }
 
@@ -3533,7 +3516,7 @@ void WinDrawCharBox(Char *text, UInt16 len, FontID font, RectangleType *bounds, 
           if (!isLineBreak(c)) span--;
         }
         if ((y + th) <= bounds->extent.y) {
-          if (draw) WinDrawChars(&text[start], span, bounds->topLeft.x, bounds->topLeft.y + y);
+          if (draw) WinPaintChars(&text[start], span, bounds->topLeft.x, bounds->topLeft.y + y);
           width = FntCharsWidth(&text[start], span);
           if (maxWidth && width > *maxWidth) *maxWidth = width;
           drawn++;
@@ -3556,7 +3539,7 @@ void WinDrawCharBox(Char *text, UInt16 len, FontID font, RectangleType *bounds, 
     debug(DEBUG_TRACE, "Window", "WinDrawCharBox: end loop len=%d i=%d start=%d", len, i, start);
     if (i > start) {
       if ((y + th) <= bounds->extent.y) {
-        if (draw) WinDrawChars(&text[start], i - start, bounds->topLeft.x, bounds->topLeft.y + y);
+        if (draw) WinPaintChars(&text[start], i - start, bounds->topLeft.x, bounds->topLeft.y + y);
         width = FntCharsWidth(&text[start], i - start);
         if (maxWidth && width > *maxWidth) *maxWidth = width;
         drawn++;
@@ -3587,7 +3570,7 @@ void WinDrawCharBox(Char *text, UInt16 len, FontID font, RectangleType *bounds, 
 
 // Get the current status of the pen using a window’s active coordinate system.
 
-void EvtGetPenNative(WinHandle winH, Int16* pScreenX, Int16* pScreenY, Boolean* pPenDown) {
+void EvtGetPenNative(WinHandle winH, Int16 *pScreenX, Int16 *pScreenY, Boolean *pPenDown) {
   WinHandle old;
   BitmapType *bitmapP;
   UInt16 coordSys, density;
@@ -3618,6 +3601,12 @@ void WinSetInvertColors(Int16 c1, Int16 c2, Int16 c3, Int16 c4) {
    c2 = UIColorGetTableEntryIndex(UIObjectForeground);
    c3 = UIColorGetTableEntryIndex(UIObjectSelectedFill);
    c4 = UIColorGetTableEntryIndex(UIObjectSelectedForeground);
+   convert = true;
+  } else if (c1 == -2) {
+   c3 = UIColorGetTableEntryIndex(UIObjectFill);
+   c4 = UIColorGetTableEntryIndex(UIObjectForeground);
+   c1 = UIColorGetTableEntryIndex(UIObjectSelectedFill);
+   c2 = UIColorGetTableEntryIndex(UIObjectSelectedForeground);
    convert = true;
   } else {
    convert = true;
@@ -3711,6 +3700,7 @@ void WinLegacyGetAddr(UInt32 *startAddr, UInt32 *endAddr) {
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   BitmapType *bitmapP;
   UInt32 len;
+  UInt8 *ram, *bits;
 
   if (!module) {
     *startAddr = 0;
@@ -3719,255 +3709,12 @@ void WinLegacyGetAddr(UInt32 *startAddr, UInt32 *endAddr) {
   }
 
   bitmapP = WinGetBitmap(module->displayWindow);
-
-  if (pumpkin_get_osversion() <= 30) {
-    len = LEGACY_SCREEN_SIZE;
-    switch (module->legacyDepth) {
-      case  1: len /= 8; break;
-      case  2: len /= 4; break;
-      case  4: len /= 2; break;
-      case 16: len *= 2; break;
-    }
-  } else {
-    BmpGetSizes(bitmapP, &len, NULL);
-  }
-
-  *startAddr = (uint8_t *)BmpGetBits(bitmapP) - (uint8_t *)pumpkin_heap_base();
+  BmpGetSizes(bitmapP, &len, NULL);
+  ram = (UInt8 *)pumpkin_heap_base();
+  bits = (UInt8 *)BmpGetBits(bitmapP);
+  //*startAddr = bits - ram;
+  *startAddr = ptr2addr(ram, bits);
   *endAddr = *startAddr + len;
-}
-
-static UInt32 WinLegacyGetPixel(win_module_t *module, BitmapType *bitmapP, ColorTableType *colorTable, Boolean isSrcDefault, UInt16 density, UInt8 depth, UInt8 legacyDepth, Coord x, Coord y) {
-  UInt32 value;
-
-  pointTo(module, density, &x, &y);
-  value = BmpGetPixelValue(bitmapP, x, y);
-
-  if (legacyDepth != depth) {
-    switch (depth) {
-      case 1:
-        value = BmpConvertFrom1Bit(value, legacyDepth, 0x0000, 0xFFFF);
-        break;
-      case 2:
-        value = BmpConvertFrom2Bits(value, legacyDepth, NULL, true);
-        break;
-      case 4:
-        value = BmpConvertFrom4Bits(value, legacyDepth, NULL, true);
-        break;
-      case 8:
-        value = BmpConvertFrom8Bits(value, colorTable, isSrcDefault, legacyDepth, NULL, true);
-        break;
-      case 16:
-        value = BmpConvertFrom16Bits(value, legacyDepth, NULL);
-        break;
-    }
-  }
-
-  return value;
-}
-
-// Pilot 1000: byte 0x80 -> first column on screen
-
-UInt8 WinLegacyRead(UInt32 offset) {
-  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  BitmapType *bitmapP;
-  ColorTableType *colorTable, *srcColorTable;
-  Boolean isSrcDefault;
-  UInt16 i, cols, c, density, realDepth;
-  Coord x, y, width, height;
-  UInt8 value = 0;
-
-  bitmapP = WinGetBitmap(module->displayWindow);
-  realDepth = BmpGetBitDepth(bitmapP);
-  density = BmpGetDensity(bitmapP);
-
-  if (pumpkin_get_osversion() <= 30) {
-    colorTable = WinGetColorTable(0);
-    srcColorTable = BmpGetColortable(bitmapP);
-    if (srcColorTable == NULL) srcColorTable = colorTable;
-    isSrcDefault = srcColorTable == colorTable;
-
-    switch (module->legacyDepth) {
-      case 1:
-        cols = 160 / 8;
-        x = (offset % cols) * 8;
-        y = offset / cols;
-        value = 0;
-        for (i = 0; i < 8; i++, x++) {
-          c = WinLegacyGetPixel(module, bitmapP, colorTable, isSrcDefault, density, realDepth, 1, x, y);
-          value <<= 1;
-          value |= c;
-        }
-        break;
-      case 2:
-        cols = 160 / 4;
-        x = (offset % cols) * 4;
-        y = offset / cols;
-        value = 0;
-        for (i = 0; i < 8; i += 2, x++) {
-          c = WinLegacyGetPixel(module, bitmapP, colorTable, isSrcDefault, density, realDepth, 2, x, y);
-          value <<= 2;
-          value |= c;
-        }
-        break;
-      case 4:
-        cols = 160 / 2;
-        x = (offset % cols) * 2;
-        y = offset / cols;
-        value = 0;
-        for (i = 0; i < 8; i += 4, x++) {
-          c = WinLegacyGetPixel(module, bitmapP, colorTable, isSrcDefault, density, realDepth, 4, x, y);
-          value <<= 4;
-          value |= c;
-        }
-        break;
-    }
-  } else {
-    BmpGetDimensions(bitmapP, &width, &height, NULL);
-
-    switch (realDepth) {
-      case 8:
-        cols = width;
-        x = offset % cols;
-        y = offset / cols;
-        density = BmpGetDensity(bitmapP);
-        value = WinLegacyGetPixel(module, bitmapP, NULL, false, density, realDepth, realDepth, x, y);
-        break;
-      case 16:
-        cols = width * 2;
-        x = (offset % cols) / 2;
-        y = offset / cols;
-        density = BmpGetDensity(bitmapP);
-        c = WinLegacyGetPixel(module, bitmapP, NULL, false, density, realDepth, realDepth, x, y);
-        if ((offset % 2) == 0) {
-          value = c >> 8;
-        } else {
-          value = c & 0xff;
-        }
-        break;
-    }
-  }
-
-  return value;
-}
-
-static void WinLegacyDrawPixel(win_module_t *module, UInt8 depth, UInt16 c, UInt16 x, UInt16 y) {
-  switch (depth) {
-    case 1:
-    case 2:
-    case 4:
-    case 8:
-      module->drawState.foreColor = c;
-      WinDrawPixel(x, y);
-      break;
-    case 16:
-      module->foreColor565 = c;
-      WinDrawPixel(x, y);
-      break;
-  }
-}
-
-void WinLegacyWrite(UInt32 offset, UInt8 value) {
-  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
-  BitmapType *bitmapP;
-  UInt8 b;
-  UInt16 i, cols, c, oldColor565, realDepth, density;
-  Coord x, y, width;
-  IndexedColorType oldColor;
-  WinHandle oldActive, oldDraw;
-  UInt16 prevCoordSys;
-  Boolean hrmode;
-
-  oldActive = module->activeWindow;
-  oldDraw = module->drawWindow;
-  oldColor = module->drawState.foreColor;
-  oldColor565 = module->foreColor565;
-  module->activeWindow = module->displayWindow;
-  module->drawWindow = module->displayWindow;
-
-  bitmapP = WinGetBitmap(module->displayWindow);
-  realDepth = BmpGetBitDepth(bitmapP);
-
-  if (pumpkin_get_osversion() <= 30) {
-    pumpkin_dirty_region_mode(dirtyRegionBegin);
-
-    switch (module->legacyDepth) {
-      case 1:
-        cols = 160 / 8;
-        x = (offset % cols) * 8 + 7;
-        y = offset / cols;
-        b = value;
-        for (i = 0; i < 8; i++, x--) {
-          c = BmpConvertFrom1Bit(b & 0x01, realDepth, 0x0000, 0xFFFF);
-          WinLegacyDrawPixel(module, realDepth, c, x, y);
-          b >>= 1;
-        }
-        break;
-      case 2:
-        cols = 160 / 4;
-        x = (offset % cols) * 4 + 3;
-        y = offset / cols;
-        b = value;
-        for (i = 0; i < 8; i += 2, x--) {
-          c = BmpConvertFrom2Bits(b & 0x03, realDepth, NULL, true);
-          WinLegacyDrawPixel(module, realDepth, c, x, y);
-          b >>= 2;
-        }
-        break;
-      case 4:
-        cols = 160 / 2;
-        x = (offset % cols) * 2 + 1;
-        y = offset / cols;
-        b = value;
-        for (i = 0; i < 8; i += 4, x--) {
-          c = BmpConvertFrom4Bits(b & 0x0f, realDepth, NULL, true);
-          WinLegacyDrawPixel(module, realDepth, c, x, y);
-          b >>= 4;
-        }
-        break;
-    }
-    pumpkin_dirty_region_mode(dirtyRegionEnd);
-
-  } else {
-    hrmode = HRMode();
-    if (hrmode) {
-      // if emulating Sony HighRes mode, direct screen writes must use kDensityDouble
-      prevCoordSys = WinSetCoordinateSystem(kDensityDouble);
-    } else {
-      prevCoordSys = WinGetCoordinateSystem();
-    }
-    BmpGetDimensions(bitmapP, &width, NULL, NULL);
-
-    switch (realDepth) {
-      case 8:
-        cols = width;
-        x = offset % cols;
-        y = offset / cols;
-        WinLegacyDrawPixel(module, realDepth, value, x, y);
-        break;
-      case 16:
-        cols = width * 2;
-        x = (offset % cols) / 2;
-        y = offset / cols;
-        density = BmpGetDensity(bitmapP);
-        c = WinLegacyGetPixel(module, bitmapP, NULL, true, density, realDepth, realDepth, x, y);
-        if ((offset % 2) == 0) {
-          c = (c & 0x00ff) | (value << 8);
-        } else {
-          c = (c & 0xff00) | value;
-        }
-        WinLegacyDrawPixel(module, realDepth, c, x, y);
-        break;
-    }
-
-    if (hrmode) {
-      WinSetCoordinateSystem(prevCoordSys);
-    }
-  }
-
-  module->activeWindow = oldActive;
-  module->drawWindow = oldDraw;
-  module->drawState.foreColor = oldColor;
-  module->foreColor565 = oldColor565;
 }
 
 static void WinSurfaceSetPixel(void *data, int x, int y, uint32_t color) {

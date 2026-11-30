@@ -6,24 +6,33 @@
 
 static ControlType *CtlCheckControl(ControlType *ctlP) {
   FormType *formP;
-  UInt16 id;
+  UInt16 index, id;
   uint8_t *ram, *p;
   int i;
 
   if (ctlP) {
     if (ctlP->magic != CONTROL_MAGIC) {
-      if ((formP = FrmGetActiveForm()) != NULL) {
+      if ((formP = FrmGetActiveForm()) != NULL && formP->magic == FORM_MAGIC) {
         p = (uint8_t *)ctlP;
         get2b(&id, p, 0);
-        if (FrmGetObjectIndex(formP, id) == frmInvalidObjectId) {
+        if ((index = FrmGetObjectIndex(formP, id)) == (UInt16)frmInvalidObjectId) {
           ram = (uint8_t *)pumpkin_heap_base();
-          debug(DEBUG_INFO, "Control", "CtlCheckControl raw Control 0x%08X %p", (uint32_t)((uint8_t *)ctlP - ram), ctlP);
+          //debug(DEBUG_INFO, "Control", "CtlCheckControl raw Control 0x%08X %p", (uint32_t)((uint8_t *)ctlP - ram), ctlP);
+          debug(DEBUG_INFO, "Control", "CtlCheckControl raw Control 0x%08X %p", ptr2addr(ram, ctlP), ctlP);
+          debug_bytes(DEBUG_INFO, "Control", p, 64);
           i = 0;
           if ((ctlP = pumpkin_create_control(p, &i)) != NULL) {
+            ctlP->formP = formP;
             ctlP->raw = true; // mark this Control as 'raw'
             FrmAddObject(formP, frmFieldObj, id, ctlP);
           }
+        } else {
+          debug(DEBUG_ERROR, "Control", "CtlCheckControl existing form object");
+          ctlP = (ControlType *)FrmGetObjectPtr(formP, index);
         }
+      } else {
+        debug(DEBUG_ERROR, "Control", "CtlCheckControl no active form");
+        ctlP = NULL;
       }
     }
   }
@@ -31,7 +40,7 @@ static ControlType *CtlCheckControl(ControlType *ctlP) {
   return ctlP;
 }
 
-static void CtlInvertControl(ControlType *controlP) {
+static void CtlInvertControl(ControlType *controlP, Boolean selected) {
   RectangleType bounds;
 
   controlP = CtlCheckControl(controlP);
@@ -40,7 +49,11 @@ static void CtlInvertControl(ControlType *controlP) {
       MemMove(&bounds, &controlP->bounds, sizeof(RectangleType));
       // XXX Lemmings: "pause" button is rendered incorrectly if this test is made
       if (controlP->text && controlP->text[0]) {
-        WinSetInvertColors(-1, -1, -1, -1);
+        if (selected) {
+          WinSetInvertColors(-1, -1, -1, -1);
+        } else {
+          WinSetInvertColors(-2, -2, -2, -2);
+        }
       }
 
       // invert area of the control
@@ -509,6 +522,8 @@ void CtlSetLabel(ControlType *controlP, const Char *newLabel) {
   Boolean visible;
   UInt16 oldWidth, newWidth, middle, right;
 
+  controlP = CtlCheckControl(controlP);
+
   if (controlP && newLabel) {
     // Many apps use CtlSetLabel to set the label of a FormLabelType, which is not correct.
     // PalmOS handles this well, but PumpkinOS can not, because the internal structures
@@ -656,7 +671,7 @@ Boolean CtlHandleEvent(ControlType *controlP, EventType *pEvent) {
 
           if (controlP->style == buttonCtl) {
             debug(DEBUG_TRACE, "Control", "CtlHandleEvent inverting control %d to 1", controlP->id);
-            CtlInvertControl(controlP);
+            CtlInvertControl(controlP, true);
           }
 
           MemSet(&event, sizeof(EventType), 0);
@@ -735,7 +750,7 @@ Boolean CtlHandleEvent(ControlType *controlP, EventType *pEvent) {
             debug(DEBUG_TRACE, "Control", "CtlHandleEvent inverting control %d to 0", controlP->id);
             controlP->attr.on = false;
             if (controlP->style == buttonCtl) {
-              CtlInvertControl(controlP);
+              CtlInvertControl(controlP, false);
             } else {
               CtlDrawControl(controlP);
             }

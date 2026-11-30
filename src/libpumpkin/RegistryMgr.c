@@ -64,7 +64,7 @@ void RegImport(RegMgrType *rm, UInt32 creator) {
                 if ((h = DmGetResourceIndex(compatDbRef, index)) != NULL) {
                   if ((r = MemHandleLock(h)) != NULL) {
                     debug(DEBUG_INFO, "Registry", "importing registry '%s' %u", screator, resID);
-                    DmNewResourceEx(regDbReg, creator, resID, MemHandleSize(h), r);
+                    DmNewResourceEx(regDbReg, creator, resID, MemHandleSize(h), r, false);
                     MemHandleUnlock(h);
                     remove[nremove++] = resID;
                     imported++;
@@ -137,7 +137,7 @@ void RegImportDBs(void) {
               if ((h = DmGetResourceIndex(dbRef, index)) != NULL) {
                 if ((r = MemHandleLock(h)) != NULL) {
                   debug(DEBUG_INFO, "Registry", "importing registry '%s' %u", stype, resID);
-                  DmNewResourceEx(regDbReg, resType, resID, MemHandleSize(h), r);
+                  DmNewResourceEx(regDbReg, resType, resID, MemHandleSize(h), r, false);
                   MemHandleUnlock(h);
                   imported++;
                 }
@@ -266,7 +266,7 @@ Err RegSet(RegMgrType *rm, DmResType type, UInt16 id, void *p, UInt32 size) {
     if ((dbID = DmFindDatabase(0, REGISTRY_DB)) != 0) {
       if ((dbRef = DmOpenDatabaseEx(0, dbID, dmModeReadWrite, false)) != NULL) {
         if ((index = DmFindResource(dbRef, type, id, NULL)) == 0xFFFF) {
-          h = DmNewResourceEx(dbRef, type, id, size, p);
+          h = DmNewResourceEx(dbRef, type, id, size, p, false);
           index = DmFindResource(dbRef, 0, 0, h);
         }
         if ((h = DmGetResourceIndex(dbRef, index)) != NULL) {
@@ -310,4 +310,36 @@ Err RegDelete(RegMgrType *rm, DmResType type) {
   }
 
   return err;
+}
+
+void RegCheckFlags(void) {
+  DmOpenRef compatDbRef;
+  LocalID compatDbID;
+  MemHandle h;
+  UInt32 creator, flags;
+  UInt16 i, resID;
+  UInt32 *r;
+  char screator[8];
+
+  if ((compatDbID = DmFindDatabase(0, COMPAT_DB)) != 0) {
+    if ((compatDbRef = DmOpenDatabaseEx(0, compatDbID, dmModeReadOnly, false)) != NULL) {
+      for (i = 0;; i++) {
+        if ((h = DmGetResourceIndex(compatDbRef, i)) == NULL) break;
+        if (DmResourceInfo(compatDbRef, i, &creator, &resID, NULL) == errNone) {
+          if (resID == regFlagsID) {
+            pumpkin_id2s(creator, screator);
+            if ((r = MemHandleLock(h)) != NULL) {
+              flags = r[0];
+              if ((flags & 2) && (flags != 2)) {
+                debug(DEBUG_INFO, "Registry", "creator '%s' flags 0x%08X", screator, flags);
+              }
+              MemHandleUnlock(h);
+            }
+          }
+        }
+        DmReleaseResource(h);
+      }
+      DmCloseDatabase(compatDbRef);
+    }
+  }
 }

@@ -20,6 +20,8 @@
 #include "storage.h"
 #include "DDm.h"
 #include "pumpkin.h"
+#include "language.h"
+#include "RegistryMgr.h"
 #include "WindowAccessor.h"
 #include "FormAccessor.h"
 #include "tos.h"
@@ -66,6 +68,7 @@ typedef struct {
   UInt16 id, index;
   UInt16 numRecs;
   UInt16 width, height;
+  UInt16 localeIndex;
   Boolean rsrc, dir, m68k, uptodate;
   char name[MAX_NAME];
   char *info;
@@ -122,6 +125,9 @@ typedef struct {
   Boolean useTaskbar, appCrashed, appQuit;
   Boolean armPluginWarning;
   Int16 lastTopItem;
+  IndexedColorType black, mainColor, m68kColor, nativeColor;
+  UInt16 numLang;
+  language_t **lang;
 } launcher_data_t;
 
 static const dynamic_form_item_t dbFilterItems[] = {
@@ -420,7 +426,7 @@ static void launcherResetItems(launcher_data_t *data) {
 static void launcherScanApps(launcher_data_t *data) {
   DmSearchStateType stateInfo;
   Boolean newSearch;
-  UInt32 type, creator;
+  UInt32 type, creator, regSize;
   UInt16 cardNo, attr;
   LocalID appInfoID;
   Coord bw, bh;
@@ -430,6 +436,7 @@ static void launcherScanApps(launcher_data_t *data) {
   BitmapType *iconBmp;
   WinHandle old;
   UInt8 *appInfo;
+  RegLocaleType *regLocale;
   char *s;
   int i;
 
@@ -448,6 +455,8 @@ static void launcherScanApps(launcher_data_t *data) {
         data->item[i].type = type;
         data->item[i].creator = creator;
         data->item[i].rsrc = true;
+        data->item[i].localeIndex = 0xffff;
+
         if ((dbRef = DmOpenDatabase(cardNo, data->item[i].dbID, dmModeReadOnly)) != NULL) {
           if ((nameRes = DmGet1Resource(ainRsc, 1000)) != NULL) {
             if ((s = MemHandleLock(nameRes)) != NULL) {
@@ -486,6 +495,12 @@ static void launcherScanApps(launcher_data_t *data) {
             }
             DmReleaseResource(iconRes);
           }
+
+          if ((regLocale = pumpkin_reg_get(creator, regLocaleID, &regSize)) != NULL) {
+            data->item[i].localeIndex = regLocale->locale;
+            MemPtrFree(regLocale);
+          }
+
           i++;
           DmCloseDatabase(dbRef);
         }
@@ -494,6 +509,7 @@ static void launcherScanApps(launcher_data_t *data) {
         data->item[i].type = type;
         data->item[i].creator = creator;
         data->item[i].rsrc = false;
+        data->item[i].localeIndex = 0xffff;
         if ((dbRef = DmOpenDatabase(cardNo, data->item[i].dbID, dmModeReadOnly)) != NULL) {
           appInfoID = DmGetAppInfoID(dbRef);
           if ((appInfoH = MemLocalIDToHandle(appInfoID)) != NULL) {
@@ -557,7 +573,7 @@ static void launcherScanAppsSmall(launcher_data_t *data) {
   DmSearchStateType stateInfo;
   Boolean newSearch;
   UInt16 cardNo, attr;
-  UInt32 creator;
+  UInt32 creator, regSize;
   Coord bw, bh;
   DmOpenRef dbRef;
   MemHandle nameRes, iconRes;
@@ -565,6 +581,7 @@ static void launcherScanAppsSmall(launcher_data_t *data) {
   BitmapType *iconBmp;
   WinHandle oldw;
   FontID old;
+  RegLocaleType *regLocale;
   char *s;
   int i;
 
@@ -586,6 +603,8 @@ static void launcherScanAppsSmall(launcher_data_t *data) {
         data->item[i].type = sysFileTApplication;
         data->item[i].creator = creator;
         data->item[i].rsrc = true;
+        data->item[i].localeIndex = 0xffff;
+
         if ((dbRef = DmOpenDatabase(cardNo, data->item[i].dbID, dmModeReadOnly)) != NULL) {
           if ((nameRes = DmGet1Resource(ainRsc, 1000)) != NULL) {
             if ((s = MemHandleLock(nameRes)) != NULL) {
@@ -611,6 +630,12 @@ static void launcherScanAppsSmall(launcher_data_t *data) {
             }
             DmReleaseResource(iconRes);
           }
+
+          if ((regLocale = pumpkin_reg_get(creator, regLocaleID, &regSize)) != NULL) {
+            data->item[i].localeIndex = regLocale->locale;
+            MemPtrFree(regLocale);
+          }
+
           i++;
           DmCloseDatabase(dbRef);
         }
@@ -924,13 +949,24 @@ static void launcherScanFiles(launcher_data_t *data) {
   debug(DEBUG_INFO, "Launcher", "found %d files", data->numItems);
 }
 
-static int ps_callback(int i, uint32_t id, char *name, int m68k, void *_data) {
+static int ps_callback(int i, uint32_t id, char *name, int m68k, uint32_t heapUsed, uint32_t heapSize, void *_data) {
   launcher_data_t *data = (launcher_data_t *)_data;
+  uint32_t sizeMB, usage;
+  char buf[64];
 
   if (data->numItems < MAX_ITEMS) {
     StrNCopy(data->item[data->numItems].name, name, dmDBNameLength-1);
     data->item[data->numItems].id = id;
     data->item[data->numItems].m68k = m68k;
+    if (heapSize) {
+      sizeMB = (heapSize + 1024 * 1024 - 1) / (1024 * 1024);
+      usage = (heapUsed * 100) / heapSize;
+    } else {
+      sizeMB = 0;
+      usage = 0;
+    }
+    StrNPrintF(buf, sizeof(buf)-1, "%2uMB (%02u%%)", sizeMB, usage);
+    data->item[data->numItems].info = sys_strdup(buf);
     data->numItems++;
   }
 
@@ -946,6 +982,7 @@ static void launcherScanTasks(launcher_data_t *data) {
   data->cellHeight = FntCharHeight() + 2;
   data->cellWidth = data->gadRect.extent.x;
   FntSetFont(old);
+  data->prev = -1;
 
   data->numItems = 0;
   pumpkin_ps(ps_callback, data);
@@ -1056,6 +1093,17 @@ static void printApp(launcher_data_t *data, launcher_item_t *item, int x, int y,
   RectangleType rect;
   int len, nameWidth;
   char buf[dmDBNameLength];
+  LmLocaleType locale;
+  language_t *old;
+
+  if (item->localeIndex != 0xffff && item->localeIndex < data->numLang) {
+    if (data->lang[item->localeIndex] == NULL) {
+      if (LmGetLocaleSetting(item->localeIndex, lmChoiceLocale, &locale, sizeof(LmLocaleType)) == errNone) {
+        debug(DEBUG_TRACE, "Launcher", "initializing language %d", locale.language);
+        data->lang[item->localeIndex] = LanguageInit(locale.language);
+      }
+    }
+  }
 
   RctSetRectangle(&rect, x, y, data->cellWidth, data->cellHeight);
   setBackColor(inverted ? BLACK : WHITE);
@@ -1068,10 +1116,17 @@ static void printApp(launcher_data_t *data, launcher_item_t *item, int x, int y,
     WinCopyRectangle(inverted && item->invIconWh ? item->invIconWh : item->iconWh, WinGetDisplayWindow(), &rect, x, y, winPaint);
   }
 
+  old = NULL;
+  if (item->localeIndex != 0xffff && data->lang[item->localeIndex]) {
+    old = LanguageSelect(data->lang[item->localeIndex]);
+  }
+
   len = adjustName(buf, dmDBNameLength, item->name, &nameWidth, data->cellWidth-2);
   setTextColor(inverted ? WHITE : BLACK);
   WinPaintChars(buf, len, x + (data->cellWidth - nameWidth) / 2, y + data->cellHeight - FntCharHeight() - 4);
   setTextColor(BLACK);
+
+  LanguageSelect(old);
 }
 
 static void firstColumn(launcher_data_t *data, int x, int y, Boolean inverted) {
@@ -1113,19 +1168,6 @@ static int printColumn(launcher_data_t *data, launcher_item_t *item, char *label
   return x;
 }
 
-static void paintBitmap(UInt16 id, Coord x, Coord y) {
-  BitmapType *bmp;
-  MemHandle h;
-
-  if ((h = DmGet1Resource(bitmapRsc, id)) != NULL) {
-    if ((bmp = MemHandleLock(h)) != NULL) {
-      WinPaintBitmap(bmp, x, y);
-      MemHandleUnlock(h);
-    }
-    DmReleaseResource(h);
-  }
-}
-
 static int printBmpColumn(launcher_data_t *data, launcher_item_t *item, char *label, char *value, UInt16 bmpId, int x, int y, int max, Boolean inverted) {
   RectangleType rect;
   char buf[MAX_NAME];
@@ -1135,11 +1177,10 @@ static int printBmpColumn(launcher_data_t *data, launcher_item_t *item, char *la
 
   if (item) {
     FntSetFont(stdFont);
-    RctSetRectangle(&rect, x, y, 11, data->cellHeight);
-    WinEraseRectangle(&rect, 0);
-    setBackColor(WHITE);
+    if (bmpId == 0xffff) setBackColor(WHITE);
     RctSetRectangle(&rect, x, y, data->cellHeight, data->cellHeight);
     WinEraseRectangle(&rect, 0);
+    setBackColor(inverted ? BLACK : WHITE);
     if (bmpId == 0xffff) {
       if (item->iconWh) {
         RctSetRectangle(&rect, 0, 0, data->cellHeight, data->cellHeight);
@@ -1148,11 +1189,6 @@ static int printBmpColumn(launcher_data_t *data, launcher_item_t *item, char *la
       }
     } else if (bmpId > 0) {
       paintBitmap(bmpId, x, y);
-    }
-    if (inverted) {
-      setBackColor(BLACK);
-    } else {
-      setBackColor(WHITE);
     }
     RctSetRectangle(&rect, x+11, y, 4, data->cellHeight);
     WinEraseRectangle(&rect, 0);
@@ -1196,9 +1232,25 @@ static void lastColumn(launcher_data_t *data, int x, int y) {
 }
 
 static void printAppSmall(launcher_data_t *data, launcher_item_t *item, int x, int y, Boolean inverted) {
+  LmLocaleType locale;
+  language_t *old;
   char buf[32];
 
   updateCounts(item);
+
+  if (item && item->localeIndex != 0xffff && item->localeIndex < data->numLang) {
+    if (data->lang[item->localeIndex] == NULL) {
+      if (LmGetLocaleSetting(item->localeIndex, lmChoiceLocale, &locale, sizeof(LmLocaleType)) == errNone) {
+        debug(DEBUG_TRACE, "Launcher", "initializing language %d", locale.language);
+        data->lang[item->localeIndex] = LanguageInit(locale.language);
+      }
+    }
+  }
+
+  old = NULL;
+  if (item && item->localeIndex != 0xffff && data->lang[item->localeIndex]) {
+    old = LanguageSelect(data->lang[item->localeIndex]);
+  }
 
   firstColumn(data, x, y, inverted);
   x = printBmpColumn(data, item, "Name", item ? item->name : NULL, 0xffff, x, y, 28 * FntCharWidth('a'), inverted);
@@ -1208,6 +1260,8 @@ static void printAppSmall(launcher_data_t *data, launcher_item_t *item, int x, i
     x = printColumn(data, item, "Size", item ? buf : NULL, x, y, 10 * FntCharWidth('0'), true, inverted);
   }
   lastColumn(data, x, y);
+
+  LanguageSelect(old);
 }
 
 static void printDatabase(launcher_data_t *data, launcher_item_t *item, int x, int y, Boolean inverted) {
@@ -1246,12 +1300,26 @@ static void printFile(launcher_data_t *data, launcher_item_t *item, int x, int y
 
 static void printTask(launcher_data_t *data, launcher_item_t *item, int x, int y, Boolean inverted) {
   char buf[32];
+  IndexedColorType old;
 
   firstColumn(data, x, y, inverted);
   if (item) StrNPrintF(buf, sizeof(buf)-1, "%u", item->id);
   x = printColumn(data, item, "ID", item ? buf : NULL, x, y, 5 * FntCharWidth('0'), true, inverted);
   x = spaceColumn(data, x, y, 10);
-  x = printBmpColumn(data, item, "Name", item ? item->name : NULL, item ? (item->m68k ? m68kBmp : pumpkinBmp) : 0, x, y, 28 * FntCharWidth('a'), inverted);
+  //x = printBmpColumn(data, item, "Name", item ? item->name : NULL, item ? (item->m68k ? m68kBmp : pumpkinBmp) : 0, x, y, 28 * FntCharWidth('a'), inverted);
+  if (item == NULL) {
+    old = WinSetForeColor(data->black);
+  } else if (item->id == 0) {
+    old = WinSetForeColor(data->mainColor);
+  } else if (item->m68k) {
+    old = WinSetForeColor(data->m68kColor);
+  } else {
+    old = WinSetForeColor(data->nativeColor);
+  }
+  x = printBmpColumn(data, item, "Name", item ? item->name : NULL, item ? pumpkinBmp : 0, x, y, 28 * FntCharWidth('a'), inverted);
+  WinSetForeColor(old);
+  x = spaceColumn(data, x, y, 10);
+  x = printColumn(data, item, "Heap", item ? item->info : NULL, x, y, 12 * FntCharWidth('0'), true, inverted);
   lastColumn(data, x, y);
 }
 
@@ -1342,11 +1410,12 @@ static void editResource(launcher_data_t *data, launcher_item_t *item) {
 
       dbID = pumpkin_get_app_localid();
       if ((myDbRef = DmOpenDatabase(0, dbID, dmModeReadOnly)) != NULL) {
-        if ((frm = FrmInitForm(formId)) != NULL) {
+        frm = FrmInitForm(formId);
+        DmCloseDatabase(myDbRef);
+        if (frm) {
           editor(frm, title, h);
           FrmDeleteForm(frm);
         }
-        DmCloseDatabase(myDbRef);
       }
 
       DmReleaseResource(h);
@@ -1812,9 +1881,15 @@ static Boolean ItemsGadgetCallback(FormGadgetTypeInCallback *gad, UInt16 cmd, vo
               x = gad->rect.topLeft.x + col * iw;
               y = gad->rect.topLeft.y + 2 + row * ih;
               if (event->eType == frmGadgetEnterEvent) {
-                printTask(data, &data->item[i], x, y, true);
-              } else {
-                printTask(data, &data->item[i], x, y, false);
+                if (i != data->prev) {
+                  if (data->prev >= 0) {
+                    printTask(data, &data->item[data->prev], data->prevX, data->prevY, false);
+                  }
+                  printTask(data, &data->item[i], x, y, true);
+                  data->prev = i;
+                  data->prevX = x;
+                  data->prevY = y;
+                }
               }
             }
           }
@@ -2128,7 +2203,9 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
   t = TimGetSeconds();
   TimSecondsToDateTime(t, &dt);
   if (dt.minute != data->lastMinute) {
-    update = true;
+    if (MenuGetActiveMenu() == NULL) {
+      update = true;
+    }
     data->lastMinute = dt.minute;
   }
 
@@ -2522,14 +2599,16 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
       break;
     case taskCmd:
       if (pumpkin_get_mode() == 0) {
-        data->mode = launcher_task;
-        data->sort = 0;
-        data->dir = 0;
         frm = FrmGetActiveForm();
+        if (data->mode != launcher_task) {
+          data->mode = launcher_task;
+          data->sort = 0;
+          data->dir = 0;
+        }
         launcherScan(data);
         refresh(frm, data);
         UpdateStatus(frm, data, true);
-        FrmSetMenu(frm, pumpkin_get_mode() == 0 ? MainMenu : ReducedMainMenu);
+        FrmSetMenu(frm, TaskMenu);
       }
       break;
     case runCmd:
@@ -2558,9 +2637,16 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
     case registryCmd:
       if (data->mode == launcher_app_small && data->prev >= 0 && data->item[data->prev].creator != AppID) {
         if ((frm = FrmInitForm(RegistryForm)) != NULL) {
-          editRegistry(frm, data->item[data->prev].creator, data->item[data->prev].name);
+          editRegistry(frm, data->item[data->prev].creator);
           FrmDeleteForm(frm);
         }
+      }
+      break;
+    case killCmd:
+      if (data->mode == launcher_task && data->prev >= 0 && data->item[data->prev].creator != AppID && data->item[data->prev].m68k) {
+        pumpkin_kill(data->item[data->prev].id);
+      } else {
+        FrmCustomAlert(ErrorAlert, "This task can not be killed.", "", "");
       }
       break;
     case forkCmd:
@@ -2762,6 +2848,7 @@ static Boolean MainFormHandleEvent(EventPtr event) {
         data->topItem = data->numItems-1;
       }
       if (data->topItem != data->lastTopItem) {
+        data->prev = -1;
         gad = (FormGadgetTypeInCallback *)FrmGetObjectPtr(frm, gadIndex);
         ItemsGadgetCallback(gad, formGadgetDrawCmd, NULL);
         data->lastTopItem = data->topItem;
@@ -2842,10 +2929,27 @@ static Boolean ApplicationHandleEvent(EventPtr event) {
   return handled;
 }
 
+static Boolean prgCallback(PrgCallbackDataPtr cbP) {
+  if (cbP && cbP->textP) {
+    if (cbP->message) {
+      StrNCopy(cbP->textP, cbP->message, progressMaxMessage);
+    }
+    //cbP->bitmapId = 10005;  // XXX find which bitmap to use for deploy
+  }
+
+  return true;
+}
+
+static void deploy_callback(void *data, char *msg) {
+  ProgressPtr prg = (ProgressPtr)data;
+  PrgUpdateDialog(prg, 0, 0, msg, true);
+}
+
 static void CheckNotifications(void) {
   launcher_data_t *data = pumpkin_get_data();
   Boolean deploy = false, reload = false, updateTime = false;
   Boolean appCrashed = false, appQuit = false;
+  ProgressPtr prg;
 
   if (mutex_lock(data->mutex) == 0) {
     deploy = data->deploy;
@@ -2871,7 +2975,9 @@ static void CheckNotifications(void) {
 
   if (deploy) {
     debug(DEBUG_INFO, "Launcher", "CheckNotifications deploy");
-    pumpkin_deploy_files("/app_install");
+    prg = PrgStartDialog("Installing", prgCallback, NULL);
+    pumpkin_deploy_files("/app_install", deploy_callback, prg);
+    PrgStopDialog(prg, false);
     reload = true;
   }
 
@@ -3131,7 +3237,8 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
 {
   launcher_data_t *data;
   FormType *formP;
-  UInt32 value;
+  RGBColorType rgb;
+  UInt32 value, i;
 
   switch (cmd) {
     case sysAppLaunchCmdNormalLaunch:
@@ -3204,7 +3311,22 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
   data->mode = launcher_app;
   data->filterId = 0xffffffff;
 
+  rgb.index = 0;
+  rgb.r = rgb.g = rgb.b = 0;
+  data->black = WinRGBToIndex(&rgb);
+  rgb.r = rgb.g = rgb.b = 128;
+  data->mainColor = WinRGBToIndex(&rgb);
+  rgb.g = rgb.b = 0;
+  rgb.r = 255;
+  data->m68kColor = WinRGBToIndex(&rgb);
+  rgb.r = rgb.b = 0;
+  rgb.g = 128;
+  data->nativeColor = WinRGBToIndex(&rgb);
+
   FntLoadFont(fontExtRscType, fakeFnt, fakeMonoFont);
+
+  data->numLang = LmGetNumLocales();
+  data->lang = MemPtrNew(data->numLang * sizeof(language_t));
 
   StrCopy(data->path, "/");
 
@@ -3232,6 +3354,13 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
   formP = FrmGetActiveForm();
   formP->mbar = NULL;
   FrmCloseAllForms();
+
+  for (i = 0; i < data->numLang; i++) {
+    if (data->lang[i] != NULL) {
+      LanguageFinish(data->lang[i]);
+    }
+  }
+  MemPtrFree(data->lang);
 
   if (data->useTaskbar) {
     removeWidgets(data);

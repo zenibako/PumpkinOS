@@ -26,4 +26,8 @@
 
 #define INetLibRefNum (BASE_SYSLIBS+8)
 
+#define IrLibRefNum (BASE_SYSLIBS+9)
+
+#define BtLibRefNum (BASE_SYSLIBS+10)
+
 #endif

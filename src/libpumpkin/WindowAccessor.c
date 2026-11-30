@@ -12,10 +12,20 @@ UIntPtr WinGetSetField(WinHandle wh, WindowSelector selector, WindowFlagSelector
 
   if (wh) {
     switch (selector) {
-      case WindowFieldDisplayWidthV20:
-      case WindowFieldDisplayHeightV20:
       case WindowFieldWindowBoundsX:
       case WindowFieldWindowBoundsY:
+        if (set) {
+          if (WinGetFlag(wh, WindowFlagOffscreen)) {
+            debug(DEBUG_ERROR, "Window", "set coordinates of offscreen window %p", wh);
+          }
+          put2b(value, (UInt8 *)wh, selector);
+        } else {
+          get2b(&v16, (UInt8 *)wh, selector);
+          value = v16;
+        }
+        break;
+      case WindowFieldDisplayWidthV20:
+      case WindowFieldDisplayHeightV20:
       case WindowFieldWindowBoundsW:
       case WindowFieldWindowBoundsH:
       case WindowFieldClippingBoundsX1:
@@ -30,14 +40,17 @@ UIntPtr WinGetSetField(WinHandle wh, WindowSelector selector, WindowFlagSelector
           value = v16;
         }
         break;
+      case WindowFieldDisplayAddrV20:
       case WindowFieldBitmapP:
       case WindowFieldDrawStateP:
         ram = pumpkin_heap_base();
         if (set) {
-          put4b(value ? (value - (UIntPtr)ram) : 0, (UInt8 *)wh, selector);
+          //put4b(value ? (value - (UIntPtr)ram) : 0, (UInt8 *)wh, selector);
+          put4b(ptr2addr(ram, value), (UInt8 *)wh, selector);
         } else {
           get4b(&v32, (UInt8 *)wh, selector);
-          value = v32 ? ((UIntPtr)ram + v32) : 0;
+          //value = v32 ? ((UIntPtr)ram + v32) : 0;
+          value = (UIntPtr)addr2ptr(ram, v32);
         }
         break;
       case WindowFieldWindowFlags:
@@ -55,7 +68,7 @@ UIntPtr WinGetSetField(WinHandle wh, WindowSelector selector, WindowFlagSelector
           }
           put2b(v16, (UInt8 *)wh, selector);
         } else {
-          switch (flagSelector) {
+          if (flagSelector != WindowFlagAll) switch (flagSelector) {
             case WindowFlagFormat:     value = (v16 & 0x8000) ? 1 : 0; break;
             case WindowFlagOffscreen:  value = (v16 & 0x4000) ? 1 : 0; break;
             case WindowFlagModal:      value = (v16 & 0x2000) ? 1 : 0; break;
@@ -64,6 +77,8 @@ UIntPtr WinGetSetField(WinHandle wh, WindowSelector selector, WindowFlagSelector
             case WindowFlagVisible:    value = (v16 & 0x0400) ? 1 : 0; break;
             case WindowFlagDialog:     value = (v16 & 0x0200) ? 1 : 0; break;
             case WindowFlagFreeBitmap: value = (v16 & 0x0100) ? 1 : 0; break;
+          } else {
+            value = v16;
           }
         }
         break;

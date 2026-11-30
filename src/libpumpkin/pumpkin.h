@@ -135,10 +135,15 @@ extern "C" {
 #define PUMPKIN_FONT_STYLE_USRDEF1      4
 #define PUMPKIN_FONT_STYLE_USRDEF2      8
 
-#define TRAPS_BASE 0x4000000
-#define TRAPS_SIZE 0x4000  // 4096 traps, 4 bytes each
+#define TRAPS_SIZE 0x2000  // 4096 traps, 2 bytes each
 
 #define MAX_DBIDS 8192
+
+//#define RAM_BASE 0x10000000
+#define RAM_BASE 0x00000000
+#define ptr2addr(ram,p) ((p) ? (uint32_t)((uint8_t *)(p) - (uint8_t *)ram + RAM_BASE) : 0)
+#define addr2ptr(ram,a) ((a) > RAM_BASE ? ((a) - RAM_BASE + ram) : NULL)
+#define addr2uiptr(ram,a) ((a) > RAM_BASE ? ((a) - RAM_BASE + ram) : 0)
 
 typedef struct {
   char name[dmDBNameLength];
@@ -221,6 +226,7 @@ void pumpkin_app_crashed(void);
 
 void *pumpkin_heap_base(void);
 uint32_t pumpkin_heap_size(void);
+void pumpkin_heap_margin(uint32_t margin);
 void *pumpkin_heap_alloc(uint32_t size, char *tag);
 void *pumpkin_heap_realloc(void *p, uint32_t size, char *tag);
 void pumpkin_heap_free(void *p, char *tag);
@@ -232,7 +238,7 @@ int pumpkin_global_init(script_engine_t *engine, window_provider_t *wp, audio_pr
 int pumpkin_global_finish(void);
 int pumpkin_set_local_storage(local_storage_key_t key, void *p);
 void *pumpkin_get_local_storage(local_storage_key_t key);
-void pumpkin_deploy_files(char *path);
+void pumpkin_deploy_files(char *path, void (*callback)(void *data, char *msg), void *data);
 void pumpkin_init_misc(void);
 void pumpkin_send_deploy(void);
 void pumpkin_local_refresh(void);
@@ -258,6 +264,8 @@ int pumpkin_get_encoding(void);
 int pumpkin_get_current(void);
 void pumpkin_set_fullrefresh(int fullrefresh);
 void pumpkin_set_taskbar(int enabled);
+void pumpkin_set_key(int key);
+int pumpkin_reset_key(int key);
 
 void pumpkin_set_obj(int pe, script_ref_t obj);
 int pumpkin_get_boolean_option(char *name);
@@ -279,12 +287,16 @@ int pumpkin_dia_get_taskbar_dimension(int *width, int *height);
 
 int pumpkin_launcher(char *name, int width, int height);
 int pumpkin_launch(launch_request_t *request);
-int pumpkin_ps(int (*ps_callback)(int i, uint32_t id, char *name, int m68k, void *data), void *data);
+int pumpkin_ps(int (*ps_callback)(int i, uint32_t id, char *name, int m68k, uint32_t heapUsed, uint32_t heapSize, void *data), void *data);
 int pumpkin_kill(uint32_t tid);
+int pumpkin_killed(void);
+uint32_t pumpkin_get_trapsbase(void);
 uint32_t pumpkin_get_taskid(void);
+uint16_t pumpkin_get_app_locale(void);
 LocalID pumpkin_get_app_localid(void);
 UInt32 pumpkin_get_app_creator(void);
 char *pumpkin_get_app_name(void);
+DmOpenRef pumpkin_get_app_dbref(void);
 uint32_t pumpkin_get_param_size(void);
 void *pumpkin_get_exception(void);
 void pumpkin_error_dialog(char *msg);
@@ -408,6 +420,7 @@ void pumpkin_set_m68k(int m68k);
 int pumpkin_is_m68k(void);
 void pumpkin_set_pace(int pace);
 int pumpkin_is_pace(void);
+uint32_t pumpkin_get_flags(void);
 
 pumpkin_httpd_t *pumpkin_httpd_create(UInt16 port, UInt16 scriptId, char *worker, char *root, void *data, Boolean (*idle)(void *data));
 int pumpkin_httpd_destroy(pumpkin_httpd_t *h);
@@ -436,8 +449,9 @@ int pumpkin_set_trap_address(uint16_t trap, uint32_t address);
 
 MemPtr MemHandleLockEx(MemHandle h, Boolean decoded);
 Err MemHandleUnlockEx(MemHandle h, UInt16 *lockCount);
+MemHandle DmGetMyResource(DmResType type, DmResID resID);
 Err DmResourceType(MemHandle resourceH, DmResType *resType, DmResID *resID);
-MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32 uniqueID, UInt16 attr, Boolean setAttr);
+MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32 uniqueID, UInt16 attr, Boolean setAttr, Boolean attach);
 MemHandle DmGetResourceDecoded(DmResType type, DmResID resID);
 UInt16 DmFindResourceID(DmOpenRef dbP, UInt16 resID, UInt16 idIndex);
 void *DmExtractResource(DmResType type, DmResID resID, Boolean firstOnly, UInt32 *size);
@@ -445,6 +459,7 @@ MemHandle MemLocalIDToHandle(LocalID local);
 void DmSync(void);
 Err DmSyncDatabase(DmOpenRef dbRef);
 DmOpenRef DmOpenDatabaseEx(UInt16 cardNo, LocalID dbID, UInt16 mode, Boolean searchOverlay);
+Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize);
 
 Char *StrDup(const Char *src);
 Int16 StrNPrintF(Char *s, UInt16 size, const Char *formatStr, ...);
@@ -461,14 +476,12 @@ void WinSetDisplayExtent(Coord extentX, Coord extentY);
 void WinAdjustCoords(Coord *x, Coord *y);
 void WinAdjustCoordsInv(Coord *x, Coord *y);
 void WinLegacyGetAddr(UInt32 *startAddr, UInt32 *endAddr);
-UInt8 WinLegacyRead(UInt32 offset);
-void WinLegacyWrite(UInt32 offset, UInt8 value);
 Int16 WinGetBorderRect(WinHandle wh, RectangleType *rect);
 UInt16 WinGetRealCoordinateSystem(void);
 surface_t *WinCreateSurface(WinHandle wh, RectangleType *rect);
 void WinGetPosition(WinHandle winH, Coord *x, Coord *y);
-void UIColorResetTable(void);
-void UIColorGetDefaultTableEntryRGB(UIColorTableEntries which, RGBColorType *rgbP);
+void UIColorResetTable(UInt16 depth);
+void UIColorGetDefaultTableEntryRGB(UInt16 depth, UIColorTableEntries which, RGBColorType *rgbP);
 void *UIColorSaveTable(void);
 void UIColorRestoreTable(void *p);
 RGBColorType *WinGetPalette(UInt16 n);
@@ -506,6 +519,7 @@ void SysFatalAlertFinish(void);
 
 Boolean BmpIsEmptySlot(BitmapType *bitmapP);
 BitmapType *BmpSkipEmptySlot(BitmapType *bitmapP);
+void BmpSetDimensions(BitmapType *bitmapP, Coord width, Coord height);
 Boolean BmpLittleEndian(const BitmapType *bitmapP);
 Boolean BmpGetLittleEndianBits(const BitmapType *bitmapP);
 void BmpSetLittleEndianBits(const BitmapType *bitmapP, Boolean le);
@@ -534,8 +548,8 @@ void BmpExportFont(UInt16 id, UInt16 fw, UInt16 fh);
 UInt8 BmpRGBToIndex(UInt8 red, UInt8 green, UInt8 blue, ColorTableType *colorTable);
 void BmpIndexToRGB(UInt8 i, UInt8 *red, UInt8 *green, UInt8 *blue, ColorTableType *colorTable);
 UInt32 BmpConvertFrom1Bit(UInt32 b, UInt8 depth, UInt32 fg, UInt32 bg);
-UInt32 BmpConvertFrom2Bits(UInt32 b, UInt8 depth, ColorTableType *colorTable, Boolean isDefault);
-UInt32 BmpConvertFrom4Bits(UInt32 b, UInt8 depth, ColorTableType *colorTable, Boolean isDefault);
+UInt32 BmpConvertFrom2Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault);
+UInt32 BmpConvertFrom4Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault);
 UInt32 BmpConvertFrom8Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault);
 UInt32 BmpConvertFrom16Bits(UInt32 b, UInt8 depth, ColorTableType *dstColorTable);
 BitmapType *BmpRotate(BitmapType *bitmapP, Int16 angle);
@@ -543,6 +557,7 @@ BitmapType *BmpFlip(BitmapType *bitmapP, Boolean vertical, Boolean horizontal);
 BitmapType *BmpScale(BitmapType *bitmapP, Coord newWidth, Coord newHeight);
 char *BmpGetDescr(BitmapType *bitmapP, char *buf, UInt16 size);
 
+FormType *FrmInitFormEx(UInt16 rscID, MemHandle h);
 Boolean FrmGetCenterDialogs(void);
 void FrmCenterDialogs(Boolean center);
 Boolean FrmTrackPenUp(UInt32 x, UInt32 y);
@@ -555,7 +570,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable);
 UInt16 FrmGrfGetState(void);
 void FrmGrfSetState(UInt16 state);
 UInt16 FrmDoDialogEx(FormType *formP, Int32 timeout);
-void FrmDrawEmptyDialog(FormType *formP, RectangleType *rect, Int16 margin, WinHandle wh);
 void FrmSetVisible(FormType *formP, UInt16 objIndex, Boolean visible);
 Boolean FrmGetVisible(FormType *formP, UInt16 objIndex);
 void FrmSetColorTrigger(FormType *formP, UInt16 id, RGBColorType *rgb, Boolean draw);
@@ -669,6 +683,7 @@ int VFSAddVolume(char *volume);
 void AbtShowAboutEx(UInt32 creator, UInt16 formID, char *descr);
 void AbtShowAboutPumpkin(UInt32 creator);
 
+char *FtrPsysName(UInt32 num);
 Err FtrGetPtr(UInt32 creator, UInt16 featureNum, void **valueP);
 
 int WinInitModule(UInt16 density, UInt16 width, UInt16 height, UInt16 depth, Boolean littleEndian, WinHandle displayWindow);

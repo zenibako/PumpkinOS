@@ -121,24 +121,13 @@ static const char *FrmObjectTypeName(UInt16 type) {
 
 static void FrmCenterForm(FormType *formP) {
   UInt32 swidth, sheight;
-  UInt16 index;
-  FormObjectType obj;
+  Coord x, y;
 
   WinScreenMode(winScreenModeGet, &swidth, &sheight, NULL, NULL);
-  //formP->window.windowBounds.topLeft.x = (swidth  - formP->window.windowBounds.extent.x) / 2;
-  //formP->window.windowBounds.topLeft.y = (sheight - formP->window.windowBounds.extent.y) / 2;
-  WinSetField(&formP->window, WindowFieldWindowBoundsX, (swidth  - (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW)) / 2);
-  WinSetField(&formP->window, WindowFieldWindowBoundsY, (sheight - (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsH)) / 2);
-
-  for (index = 0; index < formP->numObjects; index++) {
-    if (formP->objects[index].objectType == frmListObj) {
-      obj = formP->objects[index].object;
-      //obj.list->popupWin->windowBounds.topLeft.x = formP->window.windowBounds.topLeft.x + obj.list->bounds.topLeft.x; // absolute screen coordinate
-      //obj.list->popupWin->windowBounds.topLeft.y = formP->window.windowBounds.topLeft.y + obj.list->bounds.topLeft.y; // absolute screen coordinate
-      WinSetField(obj.list->popupWin, WindowFieldWindowBoundsX, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsX) + obj.list->bounds.topLeft.x);
-      WinSetField(obj.list->popupWin, WindowFieldWindowBoundsY, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsY) + obj.list->bounds.topLeft.y);
-    }
-  }
+  x = (swidth  - (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW)) / 2;
+  y = (sheight - (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsH)) / 2;
+  WinSetField(&formP->window, WindowFieldWindowBoundsX, x);
+  WinSetField(&formP->window, WindowFieldWindowBoundsY, y);
 }
 
 Boolean FrmGetCenterDialogs(void) {
@@ -189,38 +178,26 @@ void FrmGotoForm(UInt16 formId) {
 
 static Err FrmInitFormInternal(FormType *formP) {
   frm_module_t *module = (frm_module_t *)pumpkin_get_local_storage(frm_key);
-  ColorTableType *colorTable;
-  BitmapType *dispBmp, *bmp;
   WinHandle wh;
-  RectangleType rect;
   FormList *p;
   Coord width, height, xmargin, ymargin, w, h;
-  UInt32 density, depth;
-  Boolean littleEndian;
   Err err = errNone;
 
-  //if (formP->window.windowFlags.modal)
   if (WinGetFlag(&formP->window, WindowFlagModal)) {
-    //if (formP->window.windowBounds.topLeft.x >= 2)
     if ((Coord)WinGetField(&formP->window, WindowFieldWindowBoundsX) >= 2) {
       xmargin = 2;
     } else {
-      //xmargin = formP->window.windowBounds.topLeft.x;
       xmargin = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsX);
     }
-    //if (formP->window.windowBounds.topLeft.y >= 2)
     if ((Coord)WinGetField(&formP->window, WindowFieldWindowBoundsY) >= 2) {
       ymargin = 2;
     } else {
-      //ymargin = formP->window.windowBounds.topLeft.y;
       ymargin = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsY);
     }
   } else {
     xmargin = ymargin = 0;
   }
 
-  //w = width = formP->window.windowBounds.extent.x;
-  //h = height = formP->window.windowBounds.extent.y;
   w = width  = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW);
   h = height = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsH);
   if (w == 0 || h == 0) {
@@ -228,30 +205,8 @@ static Err FrmInitFormInternal(FormType *formP) {
     return sysErrParamErr;
   }
   formP->bitsBehindForm = WinCreateOffscreenWindow(width + 2*xmargin, height + 2*ymargin, nativeFormat, &err);
-  WinAdjustCoords(&w, &h);
-
-  wh = WinGetDisplayWindow();
-  dispBmp = WinGetBitmap(wh);
-  littleEndian = BmpGetLittleEndianBits(dispBmp);
-
-  WinScreenGetAttribute(winScreenDensity, &density);
-  WinScreenMode(winScreenModeGet, NULL, NULL, &depth, NULL);
-
-  // XXX how the colorTable should be initialized?
-  //colorTable = WinGetColorTable(depth); // this causes palette problems in FreeGrid
-  colorTable = BmpGetColortable(dispBmp); // this causes palette problems in eReader and PalmVNC
-
-  //if ((bmp = BmpCreate3(w, h, 0, density, depth, false, 0, colorTable, &err)) == NULL)
-  if ((bmp = BmpCreate3c(w, h, 0, density, depth, false, 0, true, colorTable, &err)) == NULL) {
-    return err;
-  }
-  WinSetField(&formP->window, WindowFieldBitmapP, (UIntPtr)bmp);
-  BmpSetLittleEndianBits(bmp, littleEndian);
-
-  RctSetRectangle(&rect, 0, 0, width, height);
-  WinSetClipingBounds(&formP->window, &rect);
-
-  //WinDirectAccessHack(&formP->window, 0, 0, width, height);
+  wh = FrmGetWindowHandle(formP);
+  WinInitializeWindow(wh);
 
   formP->selectedObject = -1;
   formP->activeList = -1;
@@ -266,44 +221,48 @@ static Err FrmInitFormInternal(FormType *formP) {
     module->list = p;
   } else {
     p->next = module->list;
+
     module->list = p;
   }
 
   return err;
 }
 
-FormType *FrmInitForm(UInt16 rscID) {
+FormType *FrmInitFormEx(UInt16 rscID, MemHandle h) {
   frm_module_t *module = (frm_module_t *)pumpkin_get_local_storage(frm_key);
   FormType *formP = NULL;
-  MemHandle h;
   UInt16 size = 0;
+  Boolean release = true;
   char buf[64];
   void *p, *rsrc = NULL;
 
   // Forms live in the heap but are not chunks.
   // You can not use MemPtrRecoverHandle with a form pointer.
 
-  if ((h = DmGetResource(formRscType, rscID)) != NULL) {
+  if (h == NULL) {
+    h = DmGetResource(formRscType, rscID);
+    release = false;
+  }
+
+  if (h != NULL) {
     if ((p = MemHandleLock(h)) != NULL) {
       size = MemHandleSize(h);
       rsrc = pumpkin_heap_alloc(size, "FormRsrc");
       MemMove(rsrc, p, size);
       MemHandleUnlock(h);
     }
-    DmReleaseResource(h);
+    if (release) DmReleaseResource(h);
   }
 
   if (rsrc) {
     formP = pumpkin_create_form(rsrc, size);
     MemMove(formP->rsrch, rsrc, size < FORM_STRUCT_SIZE ? size : FORM_STRUCT_SIZE);
-    //debug(DEBUG_TRACE, "Form", "FrmInitForm %d (modal %d)", rscID, formP->window.windowFlags.modal);
     debug(DEBUG_TRACE, "Form", "FrmInitForm %d (modal %d)", rscID, WinGetFlag(&formP->window, WindowFlagModal));
     if (FrmInitFormInternal(formP) != errNone) {
       pumpkin_destroy_form(formP);
       formP = NULL;
     } else {
-      //if (formP->window.windowFlags.modal && module->centerDialogs)
-      if (WinGetFlag(&formP->window, WindowFlagModal) && module->centerDialogs) {
+      if (module->centerDialogs) {
         FrmCenterForm(formP);
       }
       debug(DEBUG_TRACE, "Window", "FrmInitForm window %s", WinGetDescr(&formP->window, buf, sizeof(buf)));
@@ -311,6 +270,22 @@ FormType *FrmInitForm(UInt16 rscID) {
   }
 
   return formP;
+}
+
+FormType *FrmInitForm(UInt16 rscID) {
+  frm_module_t *module = (frm_module_t *)pumpkin_get_local_storage(frm_key);
+  FormList *p;
+
+  for (p = module->list; p; p = p->next) {
+    if (p->formP->formId == rscID) {
+      // XXX BrickShooter inits form 1200 twice.
+      // If there is an initialized form with the same ID in the list, just return it.
+      debug(DEBUG_ERROR, "Form", "FrmInitForm %u already in list", rscID);
+      return p->formP;
+    }
+  }
+
+  return FrmInitFormEx(rscID, NULL);
 }
 
 // Set the active form. All input (key and pen) is directed to the active form and all drawing occurs there.
@@ -414,12 +389,16 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
   FontID old;
   Coord width, height;
   UInt16 totalLines, max;
-  Boolean handled, erase = false;
+  Boolean dialog, handled, erase = false;
 
   if (formP && objIndex < formP->numObjects) {
     pumpkin_dirty_region_mode(dirtyRegionBegin);
 
     obj = formP->objects[objIndex].object;
+
+    dialog = WinGetFlag(&formP->window, WindowFlagModal);
+    formFill = UIColorGetTableEntryIndex(dialog ? UIDialogFill : UIFormFill);
+    oldb = WinSetBackColor(formFill);
 
     switch (formP->objects[objIndex].objectType) {
       case frmFieldObj:
@@ -434,7 +413,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
 
       case frmTitleObj:
         if (formP->attr.visible) {
-          //MemMove(&rect, &obj.title->rect, sizeof(RectangleType));
           RctSetRectFromAddr(&rect, obj.title, 0);
           erase = true;
         }
@@ -445,13 +423,13 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
         if (obj.label->attr.visible) {
           if (obj.label->text) {
             old = FntSetFont(obj.label->fontID);
-            //max = formP->window.windowBounds.extent.x - obj.label->pos.x + 1;
             max = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW) - obj.label->pos.x + 1;
             RctSetRectangle(&rect, obj.label->pos.x, obj.label->pos.y, max, FntCharHeight()*5);
             WinDrawCharBox(obj.label->text, StrLen(obj.label->text), obj.label->fontID, &rect, false, &totalLines, NULL, &max, NULL, 0);
             RctSetRectangle(&rect, obj.label->pos.x, obj.label->pos.y, max, FntCharHeight()*totalLines);
             FntSetFont(old);
             obj.label->attr.visible = 0;
+            WinSetBackColor(oldb);
             erase = true;
           }
         }
@@ -478,7 +456,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
           handled = false;
           if (obj.gadget->handler || obj.gadget->m68k_handler) {
             formFill = UIColorGetTableEntryIndex(UIFormFill);
-            oldb = WinSetBackColor(formFill);
             WinPushDrawState();
             if (obj.gadget->m68k_handler) {
               handled = CallGadgetHandler(obj.gadget->m68k_handler, (FormGadgetTypeInCallback *)obj.gadget, formGadgetEraseCmd, NULL);
@@ -486,7 +463,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
               handled = obj.gadget->handler((FormGadgetTypeInCallback *)obj.gadget, formGadgetEraseCmd, NULL);
             }
             WinPopDrawState();
-            WinSetBackColor(oldb);
             obj.gadget->attr.visible = 0;
           }
           if (!handled) {
@@ -507,14 +483,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
         break;
 
       case frmScrollBarObj:
-/*
-        if (setUsable) obj.scrollBar->attr.usable = 0;
-        if (obj.scrollBar->attr.visible) {
-          MemMove(&rect, &obj.scrollBar->bounds, sizeof(RectangleType));
-          obj.scrollBar->attr.visible = 0;
-          erase = true;
-        }
-*/
         if (setUsable) FrmObjectSetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagUsable, 0);
         if (FrmObjectGetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible)) {
           RctSetRectFromAddr(&rect, obj.scrollBar, FormScrollBarFieldRectX);
@@ -529,8 +497,6 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
     }
 
     if (erase) {
-      formFill = UIColorGetTableEntryIndex(UIFormFill);
-      oldb = WinSetBackColor(formFill);
       WinEraseRectangle(&rect, 0);
       WinSetBackColor(oldb);
     }
@@ -541,7 +507,7 @@ void FrmEraseObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
 
 void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
   FormObjectType obj;
-  IndexedColorType formTitle, formFrame, formFill, fieldText, oldb, oldt;
+  IndexedColorType formTitle, formFrame, formFill, labelText, oldb, oldt;
   WinDrawOperation mode;
   RectangleType rect;
   Coord bw, bh;
@@ -550,18 +516,18 @@ void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
   FontID old;
   UInt16 totalLines, max, graffitiState;
   Int16 x, y, tw, th;
+  Boolean dialog;
   char *text;
 
   if (formP && objIndex < formP->numObjects) {
     pumpkin_dirty_region_mode(dirtyRegionBegin);
+    dialog = WinGetFlag(&formP->window, WindowFlagModal);
 
     obj = formP->objects[objIndex].object;
-    //XXX when UIObjectSelectedForeground, ChemTable draws the title text in black in the elements list form
-    //formTitle = UIColorGetTableEntryIndex(UIObjectSelectedForeground);
-    formTitle = UIColorGetTableEntryIndex(UIFormFill);
-    formFill = UIColorGetTableEntryIndex(UIFormFill);
-    formFrame = UIColorGetTableEntryIndex(UIFormFrame);
-    fieldText = UIColorGetTableEntryIndex(UIFieldText);
+    formTitle = UIColorGetTableEntryIndex(dialog ? UIDialogFill : UIFormFill);
+    formFill = UIColorGetTableEntryIndex(dialog ? UIDialogFill : UIFormFill);
+    formFrame = UIColorGetTableEntryIndex(dialog ? UIDialogFrame : UIFormFrame);
+    labelText = UIColorGetTableEntryIndex(UIFieldText);
 
     switch (formP->objects[objIndex].objectType) {
       case frmFieldObj:
@@ -579,18 +545,17 @@ void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
       case frmLabelObj:
         if (setUsable) obj.label->attr.usable = 1;
         if (obj.label->attr.usable && (formP->attr.drawing || formP->attr.visible)) {
+          oldt = WinSetTextColor(labelText);
           old = FntSetFont(obj.label->fontID);
-          oldb = WinSetBackColor(formFill); // labels use formFill as background
-          oldt = WinSetTextColor(fieldText);
-          //max = formP->window.windowBounds.extent.x - obj.label->pos.x + 1;
           max = (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW) - obj.label->pos.x + 1;
           RctSetRectangle(&rect, obj.label->pos.x, obj.label->pos.y, max, FntCharHeight()*12);
           WinDrawCharBox(obj.label->text, StrLen(obj.label->text), obj.label->fontID, &rect, false, &totalLines, NULL, &max, NULL, 0);
-          rect.extent.y = FntCharHeight()*totalLines;
+          RctSetRectangle(&rect, obj.label->pos.x, obj.label->pos.y, max, FntCharHeight()*totalLines);
           obj.label->extent.x = max;
           obj.label->extent.y = rect.extent.y;
+          WinDrawOperation prev = WinSetDrawMode(winPaint);
           WinDrawCharBox(obj.label->text, StrLen(obj.label->text), obj.label->fontID, &rect, true, NULL, NULL, NULL, NULL, 0);
-          WinSetBackColor(oldb);
+          WinSetDrawMode(prev);
           WinSetTextColor(oldt);
           FntSetFont(old);
           obj.label->attr.visible = 1;
@@ -654,14 +619,12 @@ void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
           old = FntSetFont(boldFont);
           oldb = WinSetBackColor(formFrame);
           oldt = WinSetTextColor(formTitle);
-          //tw = obj.title->text ? FntCharsWidth(obj.title->text, sys_strlen(obj.title->text)) : 4;
           text = (char *)FrmObjectGetField(obj.title, frmTitleObj, FormTitleFieldText);
           tw = text ? FntCharsWidth(text, sys_strlen(text)) : 4;
           th = FntCharHeight();
           if (WinGetFlag(&formP->window, WindowFlagModal)) {
             RctSetRectangle(&rect, 0, 0, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW), th+1);
             WinEraseRectangle(&rect, 0);
-            //MemMove(&obj.title->rect, &rect, sizeof(RectangleType));
             RctSetAddrFromRect(&rect, obj.title, 0);
             x = (Coord)(WinGetField(&formP->window, WindowFieldWindowBoundsW) - tw) / 2;
             y = 0;
@@ -677,15 +640,12 @@ void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
 
             RctSetRectangle(&rect, 0, 0, tw+4, th+4);
             WinEraseRectangle(&rect, 1);
-            //MemMove(&obj.title->rect, &rect, sizeof(RectangleType));
             RctSetAddrFromRect(&rect, obj.title, 0);
             RctSetRectangle(&rect, 0, th+2, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsW), 2);
             WinEraseRectangle(&rect, 0);
           }
-          //if (obj.title->text)
           if (text) {
             WinDrawOperation prev = WinSetDrawMode(winOverlay);
-            //WinPaintChars(obj.title->text, sys_strlen(obj.title->text), x, y);
             WinPaintChars(text, sys_strlen(text), x, y);
             WinSetDrawMode(prev);
           }
@@ -720,12 +680,6 @@ void FrmDrawObject(FormType *formP, UInt16 objIndex, Boolean setUsable) {
         FntSetFont(old);
         break;
       case frmScrollBarObj:
-/*
-        if (setUsable) obj.scrollBar->attr.usable = 1;
-        if (obj.scrollBar->attr.usable && (formP->attr.drawing || formP->attr.visible)) {
-          SclDrawScrollBar(obj.scrollBar);
-        }
-*/
         if (setUsable) FrmObjectSetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagUsable, 1);
         if (FrmObjectGetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagUsable) && (formP->attr.drawing || formP->attr.visible)) {
           SclDrawScrollBar(obj.scrollBar);
@@ -753,7 +707,6 @@ void FrmSetUsable(FormType *formP, UInt16 objIndex, Boolean usable) {
       case frmListObj:      obj.list->attr.usable      = usable; break;
       case frmTableObj:     obj.table->attr.usable     = usable; break;
       case frmGadgetObj:    obj.gadget->attr.usable    = usable; break;
-      //case frmScrollBarObj: obj.scrollBar->attr.usable = usable; break;
       case frmScrollBarObj:
         FrmObjectSetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagUsable, usable);
         break;
@@ -776,7 +729,7 @@ Boolean FrmGetUsable(FormType *formP, UInt16 objIndex) {
       case frmListObj:      usable = obj.list->attr.usable;      break;
       case frmTableObj:     usable = obj.table->attr.usable;     break;
       case frmGadgetObj:    usable = obj.gadget->attr.usable;    break;
-      //case frmScrollBarObj: usable = obj.scrollBar->attr.usable; break;
+      case frmBitmapObj:    usable = true; break;
       case frmScrollBarObj:
         usable = FrmObjectGetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagUsable);
         break;
@@ -801,7 +754,6 @@ void FrmSetVisible(FormType *formP, UInt16 objIndex, Boolean visible) {
       case frmGadgetObj:    obj.gadget->attr.visible    = visible; break;
       case frmLabelObj:     obj.label->attr.visible     = visible; break;
       case frmBitmapObj:    obj.bitmap->attr.visible     = visible; break;
-      //case frmScrollBarObj: obj.scrollBar->attr.visible = visible; break;
       case frmScrollBarObj:
         FrmObjectSetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible, visible);
         break;
@@ -825,7 +777,6 @@ Boolean FrmGetVisible(FormType *formP, UInt16 objIndex) {
       case frmGadgetObj:    visible = obj.gadget->attr.visible;    break;
       case frmLabelObj:     visible = obj.label->attr.visible;     break;
       case frmBitmapObj:    visible = obj.bitmap->attr.visible;    break;
-      //case frmScrollBarObj: visible = obj.scrollBar->attr.visible; break;
       case frmScrollBarObj:
         visible = FrmObjectGetFlag(obj.scrollBar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible);
         break;
@@ -875,7 +826,7 @@ Boolean FrmTrackPenUp(UInt32 x, UInt32 y) {
   Boolean handled = false;
 
   formP = FrmGetActiveForm();
-  if (formP && formP->selectedObject != -1) {
+  if (formP && formP->magic == FORM_MAGIC && formP->selectedObject != -1) {
     obj = formP->objects[formP->selectedObject].object;
 
     MemSet(&event, sizeof(EventType), 0);
@@ -900,7 +851,6 @@ Boolean FrmTrackPenUp(UInt32 x, UInt32 y) {
         handled = LstHandleEvent(obj.list, &event);
         break;
       case frmTitleObj:
-        //RctSetRectangle(&rect, obj.title->rect.topLeft.x, obj.title->rect.topLeft.y, obj.title->rect.extent.x, obj.title->rect.extent.y);
         RctSetRectFromAddr(&rect, obj.title, 0);
         if (RctPtInRectangle(x, y, &rect)) {
           event.eType = frmTitleSelectEvent;
@@ -967,7 +917,6 @@ Boolean FrmHandleEvent(FormType *formP, EventType *eventP) {
       // If the pen is within the bounds of the help icon, it is tracked until it is lifted, and if it’s still within the help
       // icon bounds, the help dialog is displayed.
 
-      //if (formP->window.windowFlags.modal && formP->helpRscId)
       if (WinGetFlag(&formP->window, WindowFlagModal) && formP->helpRscId) {
         if (RctPtInRectangle(eventP->screenX, eventP->screenY, &formP->helpRect)) {
           FrmHelp(formP->helpRscId);
@@ -1024,11 +973,9 @@ Boolean FrmHandleEvent(FormType *formP, EventType *eventP) {
             break;
           case frmTitleObj:
             if (formP->activeList != -1) break;
-            //RctSetRectangle(&rect, obj.title->rect.topLeft.x, obj.title->rect.topLeft.y, obj.title->rect.extent.x, obj.title->rect.extent.y);
             RctSetRectFromAddr(&rect, obj.title, 0);
             if (RctPtInRectangle(eventP->screenX, eventP->screenY, &rect)) {
               FrmReleaseFocus(formP);
-              //FldSetActiveField(NULL, false);
               formP->selectedObject = i;
               xmemset(&event, 0, sizeof(EventType));
               event.eType = frmTitleEnterEvent;
@@ -1207,9 +1154,9 @@ Boolean FrmHandleEvent(FormType *formP, EventType *eventP) {
           if (FldGetActiveField() != NULL) {
             if (pumpkin_is_m68k()) {
               uint32_t trapAddress = pumpkin_get_trap_address(sysTrapSysKeyboardDialog);
-              if (trapAddress < TRAPS_BASE) {
+              if (trapAddress < pumpkin_get_trapsbase()) {
                 CallSysKeyboardDialog(trapAddress, kbdAlpha);
-              } else if (trapAddress == TRAPS_BASE + ((sysTrapSysKeyboardDialog - 0xA000) << 2)) {
+              } else if (trapAddress == pumpkin_get_trapsbase() + ((sysTrapSysKeyboardDialog - 0xA000) << 2)) {
                 SysKeyboardDialog(kbdAlpha);
               }
             } else {
@@ -1231,6 +1178,7 @@ Boolean FrmHandleEvent(FormType *formP, EventType *eventP) {
         module->currentForm = NULL;
         MenuSetActiveMenu(NULL);
       }
+      FrmEraseForm(formP);
       FrmDeleteForm(formP);
       handled = true;
       break;
@@ -1243,20 +1191,30 @@ Boolean FrmHandleEvent(FormType *formP, EventType *eventP) {
 
 static void FrmDeleteFormInternal(FormType *formP) {
   frm_module_t *module = (frm_module_t *)pumpkin_get_local_storage(frm_key);
+  WinHandle wh;
+  BitmapType *bmp;
 
   debug(DEBUG_TRACE, "Form", "FrmDeleteFormInternal form %d (%p)", formP->formId, formP);
+
+  wh = FrmGetWindowHandle(formP);
+
+  if (WinGetActiveWindow() == wh) {
+    WinSetActiveWindow(NULL);
+  }
+
+  if (WinGetDrawWindow() == wh) {
+    WinSetDrawWindow(NULL);
+  }
 
   if (formP == module->currentForm) {
     module->currentForm = NULL;
     MenuSetActiveMenu(NULL);
   }
 
-  //if (formP->window.bitmapP)
-  if (WinGetField(&formP->window, WindowFieldBitmapP)) {
-    //debug(DEBUG_TRACE, "Form", "FrmDeleteFormInternal BmpDelete %p", formP->window.bitmapP);
-    debug(DEBUG_TRACE, "Form", "FrmDeleteFormInternal BmpDelete %p", (BitmapType *)WinGetField(&formP->window, WindowFieldBitmapP));
-    //BmpDelete(formP->window.bitmapP);
-    BmpDelete((BitmapType *)WinGetField(&formP->window, WindowFieldBitmapP));
+  bmp = WinGetBitmap(&formP->window);
+  if (bmp && WinGetFlag(&formP->window, WindowFlagFreeBitmap)) {
+    debug(DEBUG_TRACE, "Form", "FrmDeleteFormInternal BmpDelete %p", bmp);
+    BmpDelete(bmp);
   }
 
   if (formP->bitsBehindForm) {
@@ -1296,19 +1254,20 @@ void FrmDeleteForm(FormType *formP) {
   }
 }
 
-void FrmDrawEmptyDialog(FormType *formP, RectangleType *rect, Int16 margin, WinHandle wh) {
+static Boolean FrmDrawEmptyDialog(FormType *formP, RectangleType *rect, Int16 margin, WinHandle wh) {
   RectangleType aux;
   IndexedColorType formFill, formFrame, old;
   PatternType oldPattern;
   WinHandle oldDraw, oldActive;
+  Boolean dialog = false;
+  Boolean erased = false;
 
   // draw dialog border
-  //if (formP->window.windowFlags.modal) {
   if (WinGetFlag(&formP->window, WindowFlagModal)) {
     oldActive = WinGetActiveWindow();
     oldDraw = WinSetDrawWindow(wh);
     WinSetActiveWindow(wh);
-    formFrame = UIColorGetTableEntryIndex(UIFormFrame);
+    formFrame = UIColorGetTableEntryIndex(UIDialogFrame);
     old = WinSetForeColor(formFrame);
     oldPattern = WinGetPatternType();
     WinSetPatternType(blackPattern);
@@ -1318,22 +1277,32 @@ void FrmDrawEmptyDialog(FormType *formP, RectangleType *rect, Int16 margin, WinH
     WinSetForeColor(old);
     WinSetActiveWindow(oldActive);
     WinSetDrawWindow(oldDraw);
+    dialog = true;
   }
 
-  if (FrmGetNumberOfObjects(formP) > 1 || FrmGetObjectType(formP, 0) != frmTitleObj) {
-    // erase form background
-    // XXX Knockdown Karate assumes that a FrmDrawForm() will NOT erase
-    // the background. Its form has only one object: the title.
-    // Agent-Z2 also has a form with just a single object, a form bitmap.
-    // It assumes that the form WILL be erased.
+  // erase form background
+  // XXX these conditions are used on PalmOS < 5
+  // XXX is solves the problem in Knockdown Karate
+  if ((formP->attr.saveBehind && !formP->attr.visible) ||
+      formP->formId == CustomAlertDialog ||
+      //UIColorGetIndex(UIFormFill) != 0 ||
+      UIColorGetTableEntryIndex(UIFormFill) != 0 ||
+      WinGetFlag(&formP->window, WindowFlagModal)) {
+
     RctSetRectFromWin(&aux, &formP->window);
     aux.topLeft.x = 0;
     aux.topLeft.y = 0;
-    formFill = UIColorGetTableEntryIndex(UIFormFill);
+    formFill = UIColorGetTableEntryIndex(dialog ? UIDialogFill : UIFormFill);
     old = WinSetBackColor(formFill);
     WinEraseRectangle(&aux, 0);
     WinSetBackColor(old);
+    erased = true;
+  } else {
+    debug(DEBUG_TRACE, "Form", "form %d will NOT be erased saveBehind=%d visible=%d UIFormFill=%d modal=%d",
+     formP->formId, formP->attr.saveBehind, formP->attr.visible, UIColorGetTableEntryIndex(UIFormFill), WinGetFlag(&formP->window, WindowFlagModal));
   }
+
+  return erased;
 }
 
 void FrmDrawForm(FormType *formP) {
@@ -1343,8 +1312,9 @@ void FrmDrawForm(FormType *formP) {
   RectangleType rect;
   UInt16 objIndex;
   Int16 margin;
+  Boolean erased;
 
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     debug(DEBUG_TRACE, "Form", "FrmDrawForm %d", formP->formId);
     pumpkin_dirty_region_mode(dirtyRegionBegin);
 
@@ -1365,12 +1335,12 @@ void FrmDrawForm(FormType *formP) {
     olda = WinGetActiveWindow();
     WinSetActiveWindow(FrmGetWindowHandle(formP));
     oldd = WinSetDrawWindow(FrmGetWindowHandle(formP));
-    FrmDrawEmptyDialog(formP, &rect, margin, WinGetDisplayWindow());
+    erased = FrmDrawEmptyDialog(formP, &rect, margin, WinGetDisplayWindow());
 
     formP->attr.drawing = 1;
     // draw form objects
     for (objIndex = 0; objIndex < formP->numObjects; objIndex++) {
-      if (formP->objects[objIndex].objectType == frmControlObj) {
+      if (erased && formP->objects[objIndex].objectType == frmControlObj) {
         // CtlInvertControl uses the current visible state to perform color inversion.
         // Since all controls were erased by FrmDrawEmptyDialog above, the visible status
         // must be set here, otherwise the inversion routine would produce garbled pixels.
@@ -1394,18 +1364,22 @@ void FrmDrawForm(FormType *formP) {
 void FrmEraseForm(FormType *formP) {
   RectangleType rect;
 
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     debug(DEBUG_TRACE, "Form", "FrmEraseForm %d", formP->formId);
-    //MemMove(&rect, &formP->window.windowBounds, sizeof(RectangleType));
     RctSetRectFromWin(&rect, &formP->window);
-    //if (formP->window.windowFlags.modal)
-    if (WinGetFlag(&formP->window, WindowFlagModal)) {
-      rect.topLeft.x -= 2;
-      rect.topLeft.y -= 2;
-      rect.extent.x += 4;
-      rect.extent.y += 4;
+    if (formP->attr.saveBehind && formP->bitsBehindForm) {
+      if (WinGetFlag(&formP->window, WindowFlagModal)) {
+        rect.topLeft.x -= 2;
+        rect.topLeft.y -= 2;
+        rect.extent.x += 4;
+        rect.extent.y += 4;
+      }
+      debug(DEBUG_INFO, "Form", "FrmEraseForm: restoring behind");
+      WinRestoreRectangle(formP->bitsBehindForm, &rect);
+    } else {
+      debug(DEBUG_INFO, "Form", "FrmEraseForm: erasing form (%d %d)", formP->attr.saveBehind, formP->bitsBehindForm != NULL);
+      WinEraseRectangle(&rect, 0);
     }
-    WinRestoreRectangle(formP->bitsBehindForm, &rect);
 
     formP->attr.visible = 0;
   }
@@ -1465,18 +1439,14 @@ void FrmSetFocus(FormType *formP, UInt16 fieldIndex) {
 //Return the visual bounds of the form; the region returned includes the form’s frame.
 void FrmGetFormBounds(const FormType *formP, RectangleType *rP) {
   if (formP && rP) {
-    //MemMove(rP, &formP->window.windowBounds, sizeof(RectangleType));
     RctSetRectFromWin(rP, (WindowType *)&formP->window);
 
     // if the form is modal, take into account the form's frame
-    //if (formP->window.windowFlags.modal)
     if (WinGetFlag((WindowType *)&formP->window, WindowFlagModal)) {
-      //if (formP->window.windowBounds.topLeft.x >= 2)
       if ((Coord)WinGetField((WindowType *)&formP->window, WindowFieldWindowBoundsX) >= 2) {
         rP->topLeft.x -= 2;
         rP->extent.x += 4;
       }
-      //if (formP->window.windowBounds.topLeft.y >= 2)
       if ((Coord)WinGetField((WindowType *)&formP->window, WindowFieldWindowBoundsY) >= 2) {
         rP->topLeft.y -= 2;
         rP->extent.y += 4;
@@ -1491,8 +1461,6 @@ void FrmSetFormBounds(const FormType *formP, RectangleType *rP) {
   RectangleType rect;
 
   if (formP && rP) {
-    //MemMove((RectangleType *)&formP->window.windowBounds, rP, sizeof(RectangleType));
-    //WinUnscaleRectangle((RectangleType *)&formP->window.windowBounds);
     RctSetRectFromWin(&rect, (WinHandle)&formP->window);
     WinUnscaleRectangle(&rect);
     RctSetWinFromRect(&rect, (WinHandle)&formP->window);
@@ -1528,13 +1496,13 @@ FormType *FrmGetFirstForm(void) {
 }
 
 UInt16 FrmGetNumberOfObjects(const FormType *formP) {
-  return formP ? formP->numObjects : 0;
+  return formP && formP->magic == FORM_MAGIC ? formP->numObjects : 0;
 }
 
 UInt16 FrmGetObjectIndex(const FormType *formP, UInt16 objID) {
   UInt16 index = frmInvalidObjectId;
 
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     for (index = 0; index < formP->numObjects; index++) {
       if (formP->objects[index].id == objID) break;
     }
@@ -1547,7 +1515,7 @@ UInt16 FrmGetObjectIndex(const FormType *formP, UInt16 objID) {
 UInt16 FrmGetObjectIndexFromPtr(const FormType *formP, void *objP) {
   UInt16 index = frmInvalidObjectId;
 
-  if (formP && objP) {
+  if (formP && formP->magic == FORM_MAGIC && objP) {
     for (index = 0; index < formP->numObjects; index++) {
       if (formP->objects[index].object.ptr == objP) break;
     }
@@ -1560,7 +1528,7 @@ UInt16 FrmGetObjectIndexFromPtr(const FormType *formP, void *objP) {
 UInt16 FrmGetObjectId(const FormType *formP, UInt16 objIndex) {
   UInt16 id = frmInvalidObjectId;
   
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     if (objIndex < formP->numObjects) {
       id = formP->objects[objIndex].id;
     }
@@ -1572,7 +1540,7 @@ UInt16 FrmGetObjectId(const FormType *formP, UInt16 objIndex) {
 FormObjectKind FrmGetObjectType(const FormType *formP, UInt16 objIndex) {
   FormObjectKind kind = 0;
 
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     kind = formP->objects[objIndex].objectType;
   }
 
@@ -1583,7 +1551,7 @@ void *FrmGetObjectPtr(const FormType *formP, UInt16 objIndex) {
   FormObjectType obj;
   void *p = NULL;
 
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     obj = formP->objects[objIndex].object;
     p = obj.ptr;
   }
@@ -1592,20 +1560,20 @@ void *FrmGetObjectPtr(const FormType *formP, UInt16 objIndex) {
 }
 
 void FrmSetObjectPtr(const FormType *formP, UInt16 objIndex, void *p) {
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     formP->objects[objIndex].object.ptr = p;
   }
 }
 
 void FrmHideObject(FormType *formP, UInt16 objIndex) {
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     debug(DEBUG_TRACE, "Form", "FrmHideObject form %d object %d %s", formP->formId, objIndex, FrmObjectTypeName(formP->objects[objIndex].objectType));
     FrmEraseObject(formP, objIndex, true);
   }
 }
 
 void FrmShowObject(FormType *formP, UInt16 objIndex) {
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     debug(DEBUG_TRACE, "Form", "FrmShowObject form %d object %d %s", formP->formId, objIndex, FrmObjectTypeName(formP->objects[objIndex].objectType));
     if (formP->objects[objIndex].objectType == frmListObj && formP->objects[objIndex].object.list->bitsBehind) {
       // XXX apparently it is possible to pop up a list with FrmShowObject
@@ -1618,7 +1586,7 @@ void FrmShowObject(FormType *formP, UInt16 objIndex) {
 Int16 FrmGetControlValue(const FormType *formP, UInt16 objIndex) {
   Int16 value = 0;
 
-  if (formP && objIndex < formP->numObjects) {
+  if (formP && formP->magic == FORM_MAGIC && objIndex < formP->numObjects) {
     if (formP->objects[objIndex].objectType == frmControlObj) {
       value = CtlGetValue(formP->objects[objIndex].object.control);
     }
@@ -1630,10 +1598,9 @@ Int16 FrmGetControlValue(const FormType *formP, UInt16 objIndex) {
 const Char *FrmGetTitle(const FormType *formP) {
   int i;
 
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     for (i = 0; i < formP->numObjects; i++) {
       if (formP->objects[i].objectType == frmTitleObj) {
-        //return formP->objects[i].object.title->text;
         return (char *)FrmObjectGetField(formP->objects[i].object.title, frmTitleObj, FormTitleFieldText);
       }
     }
@@ -1654,13 +1621,10 @@ void FrmSetTitle(FormType *formP, Char *newTitle) {
   FormObjectType obj;
   UInt16 i, width, objIndex;
 
-  if (formP && newTitle) {
+  if (formP && formP->magic == FORM_MAGIC && newTitle) {
     for (i = 0; i < formP->numObjects; i++) {
       if (formP->objects[i].objectType == frmTitleObj) {
         debug(DEBUG_TRACE, "Form", "FrmSetTitle %d \"%s\"", formP->formId, newTitle);
-        //formP->objects[i].object.title->text = newTitle;
-        //FrmObjectSetField(formP->objects[i].object.title, frmTitleObj, FormTitleFieldText, (UIntPtr)newTitle);
-
         ram = pumpkin_heap_base();
         size = pumpkin_heap_size();
         if (newTitle >= ram && newTitle < ram + size) {
@@ -1672,13 +1636,11 @@ void FrmSetTitle(FormType *formP, Char *newTitle) {
 
         if (formP->attr.visible) {
           obj = formP->objects[i].object;
-          //MemMove(&old, &obj.title->rect, sizeof(RectangleType));
           RctSetRectFromAddr(&old, obj.title, 0);
 
           // draw new title
           objIndex = FrmGetObjectIndexFromPtr(formP, formP->objects[i].object.title);
           FrmDrawObject(formP, objIndex, false);
-          //MemMove(&rect, &obj.title->rect, sizeof(RectangleType));
           RctSetRectFromAddr(&rect, obj.title, 0);
 
           // if new title is shorter than old title
@@ -1708,7 +1670,6 @@ void FrmCopyTitle(FormType *formP, const Char *newTitle) {
         if (formP->attr.visible) {
           FrmEraseObject(formP, objIndex, false);
         }
-        //StrCopy(formP->objects[i].object.title->text, newTitle);
         StrCopy((char *)FrmObjectGetField(formP->objects[i].object.title, frmTitleObj, FormTitleFieldText), newTitle);
         if (formP->attr.visible) {
           FrmDrawObject(formP, objIndex, false);
@@ -1718,33 +1679,6 @@ void FrmCopyTitle(FormType *formP, const Char *newTitle) {
     }
   }
 }
-
-/*
-boot forms:
-10000: Edit Categories (big)
-10100: Go To Date
-10200: Set Time (big)
-10300: Keyboard
-10400: Tips
-10500: Find (small)
-10600: Find (big)
-10900: Edit Memo ???
-10950: Edit Memo ???
-11000: About Palm
-11100: Edit Categories (small)
-11200: Graffiti
-11500: blank
-11600: Exchance Progress
-11700: Exchange
-11900: Select Font
-12100: Set Time (small)
-13100: Adjust Contrast
-13150: Adjust Brightness
-13200: Change Security
-13300: Pick Color
-13400: Set Time Zone
-13500: Attention
-*/
 
 static UInt16 FrmDoDialogResponse(FormType *formP, Int32 timeout, UInt16 fieldID, FormCheckResponseFuncPtr callback) {
   FormType *previous;
@@ -1757,12 +1691,12 @@ static UInt16 FrmDoDialogResponse(FormType *formP, Int32 timeout, UInt16 fieldID
 
   buttonID = 0;
 
-  if (formP) {
+  if (formP && formP->magic == FORM_MAGIC) {
     previous = FrmGetActiveForm();
     FrmSetActiveForm(formP);
 
-    // "Subhunt" draws the form and then calls FrmDoDialog().
-    // So, if the form is already visible, do not call FrmDrawForm() again here.
+    // force saveBehing=true, so that the previous form can be restored
+    formP->attr.saveBehind = true;
 
     if (formP->handler || formP->m68k_handler) {
       MemSet(&event, sizeof(EventType), 0);
@@ -1842,16 +1776,6 @@ UInt16 FrmDoDialogEx(FormType *formP, Int32 timeout) {
 UInt16 FrmDoDialog(FormType *formP) {
   return FrmDoDialogEx(formP, evtWaitForever);
 }
-
-/*
-  UInt16    alertType;
-  UInt16    helpRscID;
-  UInt16    numButtons;
-  UInt16    defaultButton;
-  Char      *title;
-  Char      *message;
-  Char      *button[8];
-*/
 
 static UInt16 FrmShowAlert(UInt16 id, AlertTemplateType *alert, char *msg, char *entry, Int16 entryLen, FormCheckResponseFuncPtr callback) {
   FormType *formP;
@@ -2271,7 +2195,6 @@ Boolean FrmPointInTitle(const FormType *formP, Coord x, Coord y) {
   if (formP) {
     for (index = 0; index < formP->numObjects; index++) {
       if (formP->objects[index].objectType == frmTitleObj) {
-        //r = RctPtInRectangle(x, y, &formP->objects[index].object.title->rect);
         RctSetRectFromAddr(&rect, formP->objects[index].object.title, 0);
         r = RctPtInRectangle(x, y, &rect);
         break;
@@ -2403,14 +2326,19 @@ void FrmCopyLabel(FormType *formP, UInt16 labelID, const Char *newLabel) {
   FormLabelType *label;
   ControlType *control;
   UInt16 index;
+  Boolean visible;
 
   if (formP && newLabel) {
     if ((index = FrmGetObjectIndex(formP, labelID)) != frmInvalidObjectId) {
       if (formP->objects[index].objectType == frmLabelObj) {
         label = formP->objects[index].object.label;
         if (label->text) {
+          visible = label->attr.visible;
+          if (formP == FrmGetActiveForm() && formP->attr.usable && formP->attr.visible && label->attr.usable && visible) {
+            FrmEraseObject(formP, index, false);
+          }
           StrNCopy(label->text, newLabel, label->len);
-          if (formP->attr.usable && label->attr.usable && label->attr.visible) {
+          if (formP == FrmGetActiveForm() && formP->attr.usable && formP->attr.visible && label->attr.usable && visible) {
             FrmDrawObject(formP, index, false);
           }
         }
@@ -2540,10 +2468,6 @@ void FrmSetObjectBounds(FormType *formP, UInt16 objIndex, const RectangleType *b
         MemMove(&formP->objects[objIndex].object.list->bounds, bounds, sizeof(RectangleType));
         WinDeleteWindow(formP->objects[objIndex].object.list->popupWin, true);
         formP->objects[objIndex].object.list->popupWin = WinCreateOffscreenWindow(bounds->extent.x, bounds->extent.y, nativeFormat, &err);
-        //formP->objects[objIndex].object.list->popupWin->windowBounds.topLeft.x = formP->window.windowBounds.topLeft.x + bounds->topLeft.x;
-        //formP->objects[objIndex].object.list->popupWin->windowBounds.topLeft.y = formP->window.windowBounds.topLeft.y + bounds->topLeft.y;
-        WinSetField(formP->objects[objIndex].object.list->popupWin, WindowFieldWindowBoundsX, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsX) + bounds->topLeft.x);
-        WinSetField(formP->objects[objIndex].object.list->popupWin, WindowFieldWindowBoundsY, (Coord)WinGetField(&formP->window, WindowFieldWindowBoundsY) + bounds->topLeft.y);
 
         /*
         XXX this code was commented out because it was causing problems in PalmFiction.
@@ -2565,13 +2489,11 @@ void FrmSetObjectBounds(FormType *formP, UInt16 objIndex, const RectangleType *b
         formP->objects[objIndex].object.bitmap->pos.y = bounds->topLeft.y;
         break;
       case frmScrollBarObj:
-        //MemMove(&formP->objects[objIndex].object.scrollBar->bounds, bounds, sizeof(RectangleType));
         RctSetAddrFromRect(bounds, formP->objects[objIndex].object.scrollBar, FormScrollBarFieldRectX);
         break;
       case frmTitleObj:
         debug(DEBUG_TRACE, "Form", "FrmSetObjectBounds title (%d,%d,%d,%d)",
           bounds->topLeft.x, bounds->topLeft.y, bounds->extent.x, bounds->extent.y);
-        //MemMove(&formP->objects[objIndex].object.title->rect, bounds, sizeof(RectangleType));
         RctSetAddrFromRect(bounds, formP->objects[objIndex].object.title, 0);
         break;
       case frmGraffitiStateObj:
@@ -2638,11 +2560,9 @@ void FrmGetObjectBounds(const FormType *formP, UInt16 objIndex, RectangleType *r
         }
         break;
       case frmScrollBarObj:
-        //MemMove(rP, &formP->objects[objIndex].object.scrollBar->bounds, sizeof(RectangleType));
         RctSetRectFromAddr(rP, formP->objects[objIndex].object.scrollBar, FormScrollBarFieldRectX);
         break;
       case frmTitleObj:
-        //MemMove(rP, &formP->objects[objIndex].object.title->rect, sizeof(RectangleType));
         RctSetRectFromAddr(rP, formP->objects[objIndex].object.title, 0);
         break;
       case frmGraffitiStateObj:
@@ -2747,7 +2667,6 @@ void FrmAddObject(FormType *formP, FormObjectKind objectKind, UInt16 id, void *o
       formP->objects[objIndex].objectType = objectKind;
       formP->objects[objIndex].id = id;
       formP->objects[objIndex].object.ptr = obj;
-      //formP->objects[objIndex].object.field->formP = formP;
     }
   }
 }
@@ -2766,6 +2685,7 @@ FormType *FrmNewForm(UInt16 formID, const Char *titleStrP, Coord x, Coord y, Coo
   int len;
 
   if ((formP = pumpkin_heap_alloc(sizeof(FormType), "Form")) != NULL) {
+    formP->magic = FORM_MAGIC;
     formP->formId = formID;
     formP->attr.usable = true;
     formP->attr.enabled = true;
@@ -2776,33 +2696,23 @@ FormType *FrmNewForm(UInt16 formID, const Char *titleStrP, Coord x, Coord y, Coo
     formP->numObjects = 0;
     formP->diaPolicy = frmDIAPolicyStayOpen;
 
-    //formP->window.windowFlags.modal = modal;
-    //formP->window.windowFlags.enabled = true;
     WinSetFlag(&formP->window, WindowFlagModal, modal);
     WinSetFlag(&formP->window, WindowFlagEnabled, true);
 
-    //formP->window.windowBounds.topLeft.x = x;
-    //formP->window.windowBounds.topLeft.y = y;
-    //formP->window.windowBounds.extent.x = width;
-    //formP->window.windowBounds.extent.y = height;
     WinSetField(&formP->window, WindowFieldWindowBoundsX, x);
     WinSetField(&formP->window, WindowFieldWindowBoundsY, y);
     WinSetField(&formP->window, WindowFieldWindowBoundsW, width);
     WinSetField(&formP->window, WindowFieldWindowBoundsH, height);
 
-    FrmInitFormInternal(formP);
-
-    //if (formP->window.windowFlags.modal && module->centerDialogs)
     if (WinGetFlag(&formP->window, WindowFlagModal) && module->centerDialogs) {
       FrmCenterForm(formP);
     }
 
+    FrmInitFormInternal(formP);
+
     if (titleStrP) {
-      //if ((title = pumpkin_heap_alloc(sizeof(FormTitleType), "Title")) != NULL)
       if ((title = pumpkin_heap_alloc(FORM_TITLE_STRUCT_SIZE, "Title")) != NULL) {
         len = StrLen(titleStrP);
-        //title->text = MemPtrNew(len + 1);
-        //StrNCopy(title->text, titleStrP, len);
         text = MemPtrNew(len + 1);
         StrNCopy(text, titleStrP, len);
         FrmObjectSetField(title, frmTitleObj, FormTitleFieldText, (UIntPtr)text);
@@ -3051,7 +2961,8 @@ void CtlDirectAccessHack(ControlType *c) {
 
   } else {
     ram = pumpkin_heap_base();
-    put4b((uint8_t *)c->text - ram, (uint8_t *)c, 10);
+    //put4b((uint8_t *)c->text - ram, (uint8_t *)c, 10);
+    put4b(ptr2addr(ram, c->text), (uint8_t *)c, 10);
     put1(c->font,  (uint8_t *)c, 17);
     put1(c->group, (uint8_t *)c, 18);
     put1(0, (uint8_t *)c, 19); // reserved
@@ -3081,6 +2992,11 @@ ControlType *pumpkin_create_control(uint8_t *p, int *i) {
   *i += get2b(&attr, p, *i);
   *i += get1(&style, p, *i);
 
+  if (textPtr > pumpkin_heap_size()) {
+    debug(DEBUG_ERROR, "Form", "pumpkin_create_control invalid textPtr 0x%08X", textPtr);
+    textPtr = 0;
+  }
+
   if (style == sliderCtl || style == feedbackSliderCtl) {
     *i += get1(&dummy8, p, *i);
     *i += get2b(&minValue, p, *i);
@@ -3098,6 +3014,7 @@ ControlType *pumpkin_create_control(uint8_t *p, int *i) {
     debug(DEBUG_TRACE, "Form",  "slider control id %d style %d attr 0x%04X bitmaps %d,%d min %d max %d page %d value %d at (%d,%d,%d,%d)",
       id, style, attr, bitmapId, selBitmapId, minValue, maxValue, pageSize, value, x, y, w, h);
     if ((sc = pumpkin_heap_alloc(sizeof(SliderControlType), "Control")) != NULL) {
+      sc->magic = CONTROL_MAGIC;
       sc->id = id;
       sc->bounds.topLeft.x = x;
       sc->bounds.topLeft.y = y;
@@ -3136,7 +3053,8 @@ ControlType *pumpkin_create_control(uint8_t *p, int *i) {
     len = sys_strlen(text);
     if (len == 0 && textPtr != 0) {
       ram = (char *)pumpkin_heap_base();
-      text = ram + textPtr;
+      //text = ram + textPtr;
+      text = addr2ptr(ram, textPtr);
       len = sys_strlen(text);
     }
     if ((c = pumpkin_heap_alloc(sizeof(ControlType) + len + 1, "Control")) != NULL) {
@@ -3208,20 +3126,6 @@ static ListType *pumpkin_create_list(uint8_t *p, int *i, FormType *form, uint32_
     FntSetFont(old);
     if (h == 0) h = th;
 
-/*
-    if (w > form->window.windowBounds.extent.x) {
-      w = form->window.windowBounds.extent.x;
-    }
-    if (h > form->window.windowBounds.extent.y) {
-      h = form->window.windowBounds.extent.y;
-    }
-    if (x + w > form->window.windowBounds.extent.x) {
-      x = form->window.windowBounds.extent.x - w;
-    }
-    if (y + h > form->window.windowBounds.extent.y) {
-      y = form->window.windowBounds.extent.y - h;
-    }
-*/
     if (w > (Coord)WinGetField(&form->window, WindowFieldWindowBoundsW)) {
       w = (Coord)WinGetField(&form->window, WindowFieldWindowBoundsW);
     }
@@ -3257,18 +3161,12 @@ static ListType *pumpkin_create_list(uint8_t *p, int *i, FormType *form, uint32_
     debug(DEBUG_TRACE, "Form", "list id %d numItems %d visibleItems %d usable %d", c->id, c->numItems, c->visibleItems, c->attr.usable);
 
     c->popupWin = WinCreateOffscreenWindow(w, h, nativeFormat, &err);
-    //c->popupWin->windowFlags.modal = 1;
     WinSetFlag(c->popupWin, WindowFlagModal, 1);
-    //c->popupWin->windowBounds.topLeft.x = form->window.windowBounds.topLeft.x + c->bounds.topLeft.x; // absolute screen coordinate
-    //c->popupWin->windowBounds.topLeft.y = form->window.windowBounds.topLeft.y + c->bounds.topLeft.y; // absolute screen coordinate
-    WinSetField(c->popupWin, WindowFieldWindowBoundsX, (Coord)WinGetField(&form->window, WindowFieldWindowBoundsX) + c->bounds.topLeft.x); // absolute screen coordinate
-    WinSetField(c->popupWin, WindowFieldWindowBoundsY, (Coord)WinGetField(&form->window, WindowFieldWindowBoundsY) + c->bounds.topLeft.y); // absolute screen coordinate
 
     if (!c->attr.usable) {
       c->bitsBehind = WinCreateOffscreenWindow(w, h, nativeFormat, &err);
     }
     debug(DEBUG_TRACE, "Form", "list popupwin %d,%d,%d,%d",
-      //c->popupWin->windowBounds.topLeft.x, c->popupWin->windowBounds.topLeft.y, c->popupWin->windowBounds.extent.x, c->popupWin->windowBounds.extent.y);
       (Coord)WinGetField(c->popupWin, WindowFieldWindowBoundsX), (Coord)WinGetField(c->popupWin, WindowFieldWindowBoundsY),
       (Coord)WinGetField(c->popupWin, WindowFieldWindowBoundsW), (Coord)WinGetField(c->popupWin, WindowFieldWindowBoundsH));
 
@@ -3490,44 +3388,6 @@ static FormLabelType *pumpkin_create_label(uint8_t *p, int *i) {
   return c;
 }
 
-#if 0
-static FormTitleType *pumpkin_create_title(uint8_t *p, int *i) {
-  FormTitleType *c = NULL;
-  RectangleType rect;
-  uint16_t x, y, w, h, len;
-  uint32_t dummy32;
-  char *title, *text;
-    
-  // szRCFORMTITLE "w4,p"
-  *i += get2b(&x, p, *i);
-  *i += get2b(&y, p, *i);
-  *i += get2b(&w, p, *i);
-  *i += get2b(&h, p, *i);
-  *i += get4b(&dummy32, p, *i);
-  *i += pumpkin_getstr(&title, p, *i);
-  len = sys_strlen(title);
-  debug(DEBUG_TRACE, "Form",  "title \"%s\" at (%d,%d,%d,%d)", title, x, y, w, h);
-  *i += palign(2, *i);
-
-  //if ((c = pumpkin_heap_alloc(sizeof(FormTitleType), "Title")) != NULL)
-  if ((c = pumpkin_heap_alloc(FORM_TITLE_STRUCT_SIZE, "Title")) != NULL) { 
-    //c->rect.topLeft.x = x;
-    //c->rect.topLeft.y = y;
-    //c->rect.extent.x = w;
-    //c->rect.extent.y = h;
-    RctSetRectangle(&rect, x, y, w, h);
-    RctSetAddrFromRect(&rect, c, 0);
-    //c->text = MemPtrNew(len + 1); // MemoPad calls MemPtrFree(oldTitle), so this must use MemPtrNew()
-    //xmemcpy(c->text, title, len);
-    text = MemPtrNew(len + 1); // MemoPad calls MemPtrFree(oldTitle), so this must use MemPtrNew()
-    StrNCopy(text, title, len);
-    FrmObjectSetField(c, frmTitleObj, FormTitleFieldText, (UIntPtr)text);
-  } 
-  
-  return c;
-}
-#endif
-
 static FormTitleType *pumpkin_create_title(uint8_t *p, int *i) {
   FormTitleType *c;
   uint16_t x, y, w, h, len;
@@ -3668,66 +3528,21 @@ FormType *pumpkin_create_form(uint8_t *p, uint32_t formSize) {
   FormType *form;
   ControlType *control;
   SliderControlType *slider;
-  //RectangleType rect;
   uint8_t dummy8, objectType;
   uint16_t dummy16, formId, defaultButton, helpRscId, menuRscId, numObjects;
-  //uint16_t displayWidthV20, displayHeightV20, wx, wy, ww, wh, x0, x1, y0, y1, frameType;
   uint32_t dummy32, listSize, *offset;
-  //uint16_t flags;
   uint32_t attr;
-  //WindowFlagsType windowFlags;
   FormAttrType formAttr;
   int i, j;
 
   if ((form = pumpkin_heap_alloc(sizeof(FormType), "Form")) != NULL) {
+    form->magic = FORM_MAGIC;
     form->rsrc = p;
 
     // szRCWindowBA16 "w,w,zl,zuzuuuzuzuuzuzu8,w4,zw4,zl,u8zu3uu2u2,zl,zl"
-/*
-    i = 0;
-    i += get2b(&displayWidthV20, p, i);
-    i += get2b(&displayHeightV20, p, i);
-    i += get4b(&dummy32, p, i);
-    i += get2b(&flags, p, i);
-    i += get2b(&wx, p, i);
-    i += get2b(&wy, p, i);
-    i += get2b(&ww, p, i);
-    i += get2b(&wh, p, i);
-    i += get2b(&y0, p, i);
-    i += get2b(&x0, p, i);
-    i += get2b(&x1, p, i);
-    i += get2b(&y1, p, i);
-    i += get4b(&dummy32, p, i);
-    i += get2b(&frameType, p, i);
-    i += get4b(&dummy32, p, i);
-    i += get4b(&dummy32, p, i);
-
-    windowFlags.format     = (flags & 0x8000) ? 1 : 0;
-    windowFlags.offscreen  = (flags & 0x4000) ? 1 : 0;
-    windowFlags.modal      = (flags & 0x2000) ? 1 : 0;
-    windowFlags.focusable  = (flags & 0x1000) ? 1 : 0;
-    windowFlags.enabled    = (flags & 0x0800) ? 1 : 0;
-    windowFlags.visible    = (flags & 0x0400) ? 1 : 0;
-    windowFlags.dialog     = (flags & 0x0200) ? 1 : 0;
-    windowFlags.freeBitmap = (flags & 0x0100) ? 1 : 0;
-    windowFlags.reserved   = 0;
-
-    form->window.displayWidthV20 = displayWidthV20;
-    form->window.displayHeightV20 = displayHeightV20;
-    form->window.windowFlags = windowFlags;
-    form->window.windowBounds.topLeft.x = wx;
-    form->window.windowBounds.topLeft.y = wy;
-    form->window.windowBounds.extent.x = ww;
-    form->window.windowBounds.extent.y = wh;
-*/
     MemMove(&form->window, p, WINDOW_STRUCT_SIZE);
     i = WINDOW_STRUCT_SIZE;
 
-    //RctSetRectangle(&rect, x0, y0, x1-x0+1, y1-y0+1);
-    //WinSetClipingBounds(form->wh, &rect);
-
-    //form->window.frameType.word = frameType;
-    //debug(DEBUG_TRACE, "Form", "form window bounds (%d,%d,%d,%d)", wx, wy, ww, wh);
     debug(DEBUG_TRACE, "Form", "form window bounds (%d,%d,%d,%d)",
       (Coord)WinGetField(&form->window, WindowFieldWindowBoundsX), (Coord)WinGetField(&form->window, WindowFieldWindowBoundsY),
       (Coord)WinGetField(&form->window, WindowFieldWindowBoundsW), (Coord)WinGetField(&form->window, WindowFieldWindowBoundsH));
@@ -3764,8 +3579,11 @@ FormType *pumpkin_create_form(uint8_t *p, uint32_t formSize) {
     formAttr.drawing            = 0;
     formAttr.reserved2          = 0;
 
+    if (WinGetFlag(&form->window, WindowFlagModal)) {
+      formAttr.saveBehind = 1;
+    }
+
     debug(DEBUG_TRACE, "Form", "form id %d attr usable %d save %d", formId, formAttr.usable, formAttr.saveBehind);
-    //debug(DEBUG_TRACE, "Form", "form id %d wflags dialog %d modal %d", formId, windowFlags.dialog, windowFlags.modal);
     debug(DEBUG_TRACE, "Form", "form id %d wflags dialog %d modal %d", formId, WinGetFlag(&form->window, WindowFlagDialog), WinGetFlag(&form->window, WindowFlagModal));
     debug(DEBUG_TRACE, "Form", "form id %d defbtn %d, help %d, menu %d", formId, defaultButton, helpRscId, menuRscId);
 

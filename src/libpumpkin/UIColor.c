@@ -45,14 +45,32 @@
     30 UIFieldFepConvertedUnderline
 */
 
-static const IndexedColorType table[UILastColorTableEntry] = {
-  0xff, 0x00, 0xff, 0x59, 0x00,
-  0xff, 0x00, 0xff, 0x59, 0x00, 
-  0x00, 0xff, 0x19, 0xff, 0x78, 
-  0xff, 0xff, 0x00, 0xff, 0x5a, 
-  0x59, 0x59, 0x00, 0x59, 0x00, 
-  0x59, 0x00, 0xd3, 0x79, 0x7d,
-  0x00
+static const IndexedColorType table1[UILastColorTableEntry] = {
+  0x01, 0x00, 0x01, 0x01, 0x00, 0x01, 0x00, 0x01,
+  0x01, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x00,
+  0x01, 0x00, 0x01, 0x00, 0x01, 0x01, 0x00, 0x01,
+  0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x00
+};
+
+static const IndexedColorType table2[UILastColorTableEntry] = {
+  0x03, 0x00, 0x03, 0x03, 0x00, 0x03, 0x00, 0x03,
+  0x03, 0x00, 0x00, 0x03, 0x03, 0x03, 0x03, 0x00,
+  0x03, 0x00, 0x03, 0x00, 0x03, 0x03, 0x00, 0x03,
+  0x00, 0x03, 0x00, 0x03, 0x03, 0x03, 0x00
+};
+
+static const IndexedColorType table4[UILastColorTableEntry] = {
+  0x0F, 0x00, 0x0F, 0x0F, 0x00, 0x0F, 0x00, 0x0F,
+  0x0F, 0x00, 0x00, 0x0F, 0x0A, 0x0F, 0x0F, 0x00,
+  0x0F, 0x00, 0x0F, 0x00, 0x0F, 0x0F, 0x00, 0x0F,
+  0x00, 0x0F, 0x00, 0x0F, 0x0F, 0x0F, 0x00
+};
+
+static const IndexedColorType table8[UILastColorTableEntry] = {
+  0xff, 0x00, 0xff, 0x59, 0x00, 0xff, 0x00, 0xff,
+  0x59, 0x00, 0x00, 0xff, 0x19, 0xff, 0x78, 0xff,
+  0xff, 0x00, 0xff, 0x5a, 0x59, 0x59, 0x00, 0x59,
+  0x00, 0x59, 0x00, 0xd3, 0x79, 0x7d, 0x00
 };
 
 typedef struct {
@@ -62,14 +80,14 @@ typedef struct {
 
 int UicInitModule(void) {
   uic_module_t *module;
-  int i;
+  int which;
 
   if ((module = xcalloc(1, sizeof(uic_module_t))) == NULL) {
     return -1;
   }
 
-  for (i = 0; i < UILastColorTableEntry; i++) {
-    module->table[i] = table[i];
+  for (which = 0; which < UILastColorTableEntry; which++) {
+    module->table[which] = table8[which];
   }
 
   pumpkin_set_local_storage(uic_key, module);
@@ -87,12 +105,18 @@ int UicFinishModule(void) {
   return 0;
 }
 
-void UIColorResetTable(void) {
+void UIColorResetTable(UInt16 depth) {
   uic_module_t *module = (uic_module_t *)pumpkin_get_local_storage(uic_key);
-  int i;
+  int which;
 
-  for (i = 0; i < UILastColorTableEntry; i++) {
-    module->table[i] = table[i];
+  for (which = 0; which < UILastColorTableEntry; which++) {
+    switch (depth) {
+      case 1:  module->table[which] = table1[which]; break;
+      case 2:  module->table[which] = table2[which]; break;
+      case 4:  module->table[which] = table4[which]; break;
+      case 8:  module->table[which] = table8[which]; break;
+      default: module->table[which] = table8[which]; break;
+    }
   }
 }
 
@@ -106,15 +130,22 @@ IndexedColorType UIColorGetTableEntryIndex(UIColorTableEntries which) {
   return 0;
 }
 
-void UIColorGetDefaultTableEntryRGB(UIColorTableEntries which, RGBColorType *rgbP) {
-  uic_module_t *module = (uic_module_t *)pumpkin_get_local_storage(uic_key);
+void UIColorGetDefaultTableEntryRGB(UInt16 depth, UIColorTableEntries which, RGBColorType *rgbP) {
   RGBColorType *palette;
+  UInt8 index;
 
   if (which >= UIObjectFrame && which < UILastColorTableEntry && rgbP) {
-    palette = WinGetPalette(0);
-    rgbP->r = palette[module->table[which]].r;
-    rgbP->g = palette[module->table[which]].g;
-    rgbP->b = palette[module->table[which]].b;
+    palette = WinGetPalette(depth);
+    switch (depth) {
+      case 1:  index = table1[which]; break;
+      case 2:  index = table2[which]; break;
+      case 4:  index = table4[which]; break;
+      case 8:  index = table8[which]; break;
+      default: index = table8[which]; break;
+    }
+    rgbP->r = palette[index].r;
+    rgbP->g = palette[index].g;
+    rgbP->b = palette[index].b;
   }
 }
 
@@ -135,7 +166,7 @@ Err UIColorSetTableEntry(UIColorTableEntries which, const RGBColorType *rgbP) {
 
   if (which >= UIObjectFrame && which < UILastColorTableEntry && rgbP) {
     module->table[which] = WinRGBToIndex(rgbP);
-    debug(DEBUG_TRACE, "Window", "UIColorSetTableEntry entry %d RGB(%02X,%02X,%02X) -> %d", which, rgbP->r, rgbP->g, rgbP->b, module->table[which]);
+    debug(DEBUG_TRACE, "Window", "UIColorSetTableEntry entry %2d RGB(%02X,%02X,%02X) -> %d", which, rgbP->r, rgbP->g, rgbP->b, module->table[which]);
   }
 
   return 0;

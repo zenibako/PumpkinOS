@@ -9,6 +9,7 @@
 #include "bytes.h"
 #include "util.h"
 #include "pumpkin.h"
+#include "RegistryMgr.h"
 #include "ssfn_font.h"
 #include "DDm.h"
 #include "debug.h"
@@ -1765,7 +1766,6 @@ Err DmCloseDatabase(DmOpenRef dbP) {
   vfs_file_t *f;
   UInt32 i, size;
   uint32_t handle;
-  uint8_t *ram;
   void *encoded;
   char st[8], buf[VFS_PATH];
   Err err = dmErrInvalidParam;
@@ -1805,12 +1805,21 @@ Err DmCloseDatabase(DmOpenRef dbP) {
                       debug(DEBUG_ERROR, "STOR", "DmCloseDatabase dirty record %d but database is read only", i);
                     }
                   }
+
                   if (h->lockCount == 0) {
-                    StoPtrFree(h->buf);
-                    h->buf = NULL;
+                    if (h->d.rec.attr & dmRecAttached) {
+                      debug(DEBUG_INFO, "STOR", "DmCloseDatabase dettaching record %d %p", i, h->buf);
+                      h->htype = STO_TYPE_MEM | STO_INFLATED;
+                    } else {
+                      debug(DEBUG_TRACE, "STOR", "DmCloseDatabase deflating record %d ", i);
+                      StoPtrFree(h->buf);
+                      h->buf = NULL;
+                      h->htype &= ~STO_INFLATED;
+                    }
                   } else {
                     debug(DEBUG_ERROR, "STOR", "DmCloseDatabase \"%s\" record %d could not be deflated (use=%d lock=%d)", db->name, i, h->useCount, h->lockCount);
                   }
+
                 }
               }
               StoWriteIndex(sto, db);
@@ -1895,16 +1904,20 @@ Err DmCloseDatabase(DmOpenRef dbP) {
           StoWriteHeader(sto, db);
 
           if (db->elements) {
-            ram = pumpkin_heap_base();
             for (i = 0; i < db->numRecs; i++) {
               h = db->elements[i];
               if (h->magic == HANDLE_MAGIC) {
                 if (h->lockCount == 0) {
-                  if (!(h->htype & STO_TYPE_MEM)) {
+                  if ((h->htype & ~STO_INFLATED) != STO_TYPE_MEM) {
                     pumpkin_heap_free(h, "Handle");
+                  } else {
+                    //handle = (uint8_t *)h - sto->base;
+                    handle = ptr2addr(sto->base, h);
+                    debug(DEBUG_ERROR, "STOR", "DmCloseDatabase \"%s\" handle 0x%08X STO_TYPE_MEM not freed", db->name, handle);
                   }
                 } else {
-                  handle = (uint8_t *)h - ram;
+                  //handle = (uint8_t *)h - sto->base;
+                  handle = ptr2addr(sto->base, h);
                   if ((h->htype & ~STO_INFLATED) == STO_TYPE_RES) {
                     pumpkin_id2s(h->d.res.type, st);
                     debug(DEBUG_ERROR, "STOR", "DmCloseDatabase \"%s\" handle 0x%08X type '%s' id %u lockCount %d not zero",
@@ -1915,7 +1928,8 @@ Err DmCloseDatabase(DmOpenRef dbP) {
                   }
                 }
               } else {
-                handle = (uint8_t *)h - ram;
+                //handle = (uint8_t *)h - sto->base;
+                handle = ptr2addr(sto->base, h);
                 debug(DEBUG_ERROR, "STOR", "DmCloseDatabase \"%s\" handle 0x%08X is invalid", db->name, handle);
               }
             }
@@ -2120,7 +2134,8 @@ Err DmRecordInfo(DmOpenRef dbP, UInt16 index, UInt16 *attrP, UInt32 *uniqueIDP, 
         if (uniqueIDP) *uniqueIDP = h->d.rec.uniqueID;
         if (chunkIDP) {
           if (h->htype & STO_INFLATED) {
-            *chunkIDP = (uint8_t *)h - sto->base;
+            //*chunkIDP = (uint8_t *)h - sto->base;
+            *chunkIDP = ptr2addr(sto->base, h);
           } else {
             debug(DEBUG_ERROR, "STOR", "DmRecordInfo database \"%s\" index %d chunkID not inflated yet", db->name, index);
             *chunkIDP = 0;
@@ -2297,8 +2312,10 @@ static MemHandle DmGetResourceEx(DmOpenType *dbRef, DmResType type, DmResID resI
     }
 
     if (!found) {
-      pumpkin_id2s(type, st);
-      debug(DEBUG_INFO, "STOR", "DmGetResourceEx resource %s %d not found", st, resID);
+      if (type != omOverlayRscType) {
+        pumpkin_id2s(type, st);
+        debug(DEBUG_INFO, "STOR", "DmGetResourceEx resource %s %d not found", st, resID);
+      }
       err = errNone;
       h = NULL;
     }
@@ -2306,7 +2323,8 @@ static MemHandle DmGetResourceEx(DmOpenType *dbRef, DmResType type, DmResID resI
   }
 
   StoCheckErr(err);
-  debug(DEBUG_TRACE, "STOR", "DmGetResourceEx %s %d: 0x%08X", st, resID, (uint32_t)(h ? (uint8_t *)h - sto->base : 0));
+  //debug(DEBUG_TRACE, "STOR", "DmGetResourceEx %s %d: 0x%08X", st, resID, (uint32_t)(h ? (uint8_t *)h - sto->base : 0));
+  debug(DEBUG_TRACE, "STOR", "DmGetResourceEx %s %d: 0x%08X", st, resID, ptr2addr(sto->base, h));
   return h;
 }
 
@@ -2320,6 +2338,17 @@ MemHandle DmGetResource(DmResType type, DmResID resID) {
 
 MemHandle DmGet1Resource(DmResType type, DmResID resID) {
   return DmGetResourceEx(NULL, type, resID, true, false);
+}
+
+MemHandle DmGetMyResource(DmResType type, DmResID resID) {
+  DmOpenType *dbRef;
+  MemHandle h = NULL;
+
+  if ((dbRef = pumpkin_get_app_dbref()) != NULL) {
+    h = DmGetResourceEx(dbRef, type, resID, true, false);
+  }
+
+  return h;
 }
 
 void *DmExtractResource(DmResType type, DmResID resID, Boolean firstOnly, UInt32 *size) {
@@ -2592,7 +2621,8 @@ MemHandle DmGetResourceIndex(DmOpenRef dbP, UInt16 index) {
   }
 
   StoCheckErr(err);
-  debug(DEBUG_TRACE, "STOR", "DmGetResourceIndex %p %u: 0x%08X", dbP, index, (uint32_t)(h ? (uint8_t *)h - sto->base : 0));
+  //debug(DEBUG_TRACE, "STOR", "DmGetResourceIndex %p %u: 0x%08X", dbP, index, (uint32_t)(h ? (uint8_t *)h - sto->base : 0));
+  debug(DEBUG_TRACE, "STOR", "DmGetResourceIndex %p %u: 0x%08X", dbP, index, ptr2addr(sto->base, h));
   return h;
 }
 
@@ -2629,7 +2659,8 @@ Err DmReleaseResource(MemHandle resourceH) {
   if (resourceH) {
     h = (storage_handle_t *)resourceH;
     pumpkin_id2s(h->d.res.type, st);
-    debug(DEBUG_TRACE, "STOR", "DmReleaseResource 0x%08X '%s' %d use %d lock %d", (uint32_t)((uint8_t *)h - sto->base), st, h->d.res.id, h->useCount, h->lockCount);
+    //debug(DEBUG_TRACE, "STOR", "DmReleaseResource 0x%08X '%s' %d use %d lock %d", (uint32_t)((uint8_t *)h - sto->base), st, h->d.res.id, h->useCount, h->lockCount);
+    debug(DEBUG_TRACE, "STOR", "DmReleaseResource 0x%08X '%s' %d use %d lock %d", ptr2addr(sto->base, h), st, h->d.res.id, h->useCount, h->lockCount);
     switch (h->htype & ~STO_INFLATED) {
       case STO_TYPE_RES:
         debug(DEBUG_TRACE, "STOR", "DmReleaseResource '%s' %d inflated %d", st, h->d.res.id, (h->htype & STO_INFLATED) ? 1 : 0);
@@ -2652,7 +2683,7 @@ Err DmReleaseResource(MemHandle resourceH) {
    
                 if (h->d.res.attr & dmRecAttached) {
                   debug(DEBUG_INFO, "STOR", "DmReleaseResource preserving attached resource '%s' %d %p", st, h->d.res.id, h->buf);
-                } else {
+                } else if (!(pumpkin_get_flags() & regFlagUseAfterRelease)) {
                   debug(DEBUG_TRACE, "STOR", "DmReleaseResource free buf '%s' %d %p", st, h->d.res.id, h->buf);
                   StoPtrFree(h->buf);
                   h->buf = NULL;
@@ -2670,11 +2701,13 @@ Err DmReleaseResource(MemHandle resourceH) {
             }
           }
         } else {
-          debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X handle type %d is not inflated", (uint32_t)((uint8_t *)h - sto->base), h->htype);
+          //debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X handle type %d is not inflated", (uint32_t)((uint8_t *)h - sto->base), h->htype);
+          debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X handle type %d is not inflated", ptr2addr(sto->base, h), h->htype);
         }
         break;
       default:
-        debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X unexpected handle type %d", (uint32_t)((uint8_t *)h - sto->base), h->htype & ~STO_INFLATED);
+        //debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X unexpected handle type %d", (uint32_t)((uint8_t *)h - sto->base), h->htype & ~STO_INFLATED);
+        debug(DEBUG_ERROR, "STOR", "DmReleaseResource 0x%08X unexpected handle type %d", ptr2addr(sto->base, h), h->htype & ~STO_INFLATED);
         break;
     }
     err = errNone;
@@ -2737,7 +2770,7 @@ MemHandle DmResizeResource(MemHandle resourceH, UInt32 newSize) {
   return resourceH;
 }
 
-MemHandle DmNewResourceEx(DmOpenRef dbP, DmResType resType, DmResID resID, UInt32 size, void *p) {
+MemHandle DmNewResourceEx(DmOpenRef dbP, DmResType resType, DmResID resID, UInt32 size, void *p, Boolean attach) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_db_t *db;
   DmOpenType *dbRef;
@@ -2757,9 +2790,10 @@ MemHandle DmNewResourceEx(DmOpenRef dbP, DmResType resType, DmResID resID, UInt3
             h->htype = STO_TYPE_RES | STO_INFLATED;
             h->owner = pumpkin_get_current();
             h->d.res.attr |= dmRecAttrDirty;
-            h->d.res.attr |= dmRecAttached;
+            if (attach) h->d.res.attr |= dmRecAttached;
             h->d.res.type = resType;
             h->d.res.id = resID;
+            h->d.res.writable = 1;
             h->size = size;
             h->buf = StoPtrNew(h, h->size, resType, resID);
             h->useCount = 1;
@@ -2771,6 +2805,14 @@ MemHandle DmNewResourceEx(DmOpenRef dbP, DmResType resType, DmResID resID, UInt3
               if (p) sys_memcpy(h->buf, p, h->size);
               vfs_write(f, (uint8_t *)h->buf, h->size);
               vfs_close(f);
+            }
+
+            if (!attach) {
+              // XXX if running from DmCreateDatabaseFromImage(), deflate here to not risk exhausting the heap
+              debug(DEBUG_TRACE, "STOR", "DmNewResourceEx deflating resource");
+              StoPtrFree(h->buf);
+              h->buf = NULL;
+              h->htype &= ~STO_INFLATED;
             }
             err = errNone;
           }
@@ -2785,7 +2827,7 @@ MemHandle DmNewResourceEx(DmOpenRef dbP, DmResType resType, DmResID resID, UInt3
 }
 
 MemHandle DmNewResource(DmOpenRef dbP, DmResType resType, DmResID resID, UInt32 size) {
-  return DmNewResourceEx(dbP, resType, resID, size, NULL);
+  return DmNewResourceEx(dbP, resType, resID, size, NULL, true);
 }
 
 Err DmAttachResource(DmOpenRef dbP, MemHandle newH, DmResType resType, DmResID resID) {
@@ -3115,7 +3157,8 @@ UInt16 DmFindSortPosition68K(DmOpenRef dbP, UInt32 newRecord, UInt32 newRecordIn
         if (db->numRecs > 0) {
           pos = 0;
           appInfoH = db->appInfoID ? MemLocalIDToHandle(db->appInfoID) : NULL;
-          appInfo = appInfoH ? (uint8_t *)appInfoH - sto->base : 0;
+          //appInfo = appInfoH ? (uint8_t *)appInfoH - sto->base : 0;
+          appInfo = ptr2addr(sto->base, appInfoH);
           recInfoP = pumpkin_heap_alloc(4, "recInfo");
           for (i = 0; i < db->numRecs; i++) {
             h = db->elements[i];
@@ -3125,11 +3168,13 @@ UInt16 DmFindSortPosition68K(DmOpenRef dbP, UInt32 newRecord, UInt32 newRecordIn
               recInfoP[1] = (h->d.rec.uniqueID >> 16) & 0xFF;
               recInfoP[2] = (h->d.rec.uniqueID >>  8) & 0xFF;
               recInfoP[3] = (h->d.rec.uniqueID >>  0) & 0xFF;
-              recInfo = recInfoP - sto->base;
+              //recInfo = recInfoP - sto->base;
+              recInfo = ptr2addr(sto->base, recInfoP);
             } else {
               recInfo = 0;
             }
-            if (CallDmCompare(compar, newRecord, h->buf - sto->base, other, newRecordInfo, recInfo, appInfo) < 0) {
+            //if (CallDmCompare(compar, newRecord, h->buf - sto->base, other, newRecordInfo, recInfo, appInfo) < 0)
+            if (CallDmCompare(compar, newRecord, ptr2addr(sto->base, h->buf), other, newRecordInfo, recInfo, appInfo) < 0) {
               pos = i;
               err = errNone;
               break;
@@ -3441,7 +3486,7 @@ Err DmFindRecordByID(DmOpenRef dbP, UInt32 uniqueID, UInt16 *indexP) {
   return err;
 }
 
-MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32 uniqueID, UInt16 attr, Boolean setAttr) {
+MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32 uniqueID, UInt16 attr, Boolean setAttr, Boolean attach) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_db_t *db;
   storage_handle_t *h = NULL;
@@ -3470,7 +3515,7 @@ MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32
             } else {
               h->d.rec.uniqueID = db->uniqueIDSeed++;
               h->d.rec.attr = dmRecAttrDirty | dmRecAttrBusy;
-              h->d.rec.attr |= dmRecAttached;
+              if (attach) h->d.rec.attr |= dmRecAttached;
             }
             h->buf = StoPtrNew(h, size, 0, 0);
             h->size = size;
@@ -3503,6 +3548,13 @@ MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32
               vfs_close(f);
             }
             StoWriteIndex(sto, db);
+            if (!attach) {
+              // XXX if running from DmCreateDatabaseFromImage(), deflate here to not risk exhausting the heap
+              debug(DEBUG_TRACE, "STOR", "DmNewRecordEx deflating record %d ", *atP);
+              StoPtrFree(h->buf);
+              h->buf = NULL;
+              h->htype &= ~STO_INFLATED;
+            }
             err = errNone;
           }
         }
@@ -3516,7 +3568,7 @@ MemHandle DmNewRecordEx(DmOpenRef dbP, UInt16 *atP, UInt32 size, void *p, UInt32
 }
 
 MemHandle DmNewRecord(DmOpenRef dbP, UInt16 *atP, UInt32 size) {
-  return DmNewRecordEx(dbP, atP, size, NULL, 0, 0, false);
+  return DmNewRecordEx(dbP, atP, size, NULL, 0, 0, false, true);
 }
 
 // Attach an existing chunk ID handle to a database as a record.
@@ -3853,7 +3905,8 @@ Err DmResourceInfo(DmOpenRef dbP, UInt16 index, DmResType *resTypeP, DmResID *re
       h = db->elements[index];
       if (resTypeP) *resTypeP = h->d.res.type;
       if (resIDP) *resIDP = h->d.res.id;
-      if (chunkLocalIDP) *chunkLocalIDP = (uint8_t *)db->elements[index] - sto->base;
+      //if (chunkLocalIDP) *chunkLocalIDP = (uint8_t *)db->elements[index] - sto->base;
+      if (chunkLocalIDP) *chunkLocalIDP = ptr2addr(sto->base, db->elements[index]);
       err = errNone;
     }
   }
@@ -4330,7 +4383,7 @@ Err VFSFileDBGetResource(FileRef ref, DmResType type, DmResID resID, MemHandle *
   return err;
 }
 
-Err DmCreateDatabaseFromImage(MemPtr bufferP) {
+Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_db_t *db;
   char name[dmDBNameLength], st[8];
@@ -4390,6 +4443,13 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
               offsets = MemPtrNew(numRecs * sizeof(UInt32));
               for (j = 0; j < numRecs; j++) {
                 i += get4b(&offsets[j], database, i);
+                if (j > 0 && offsets[j] < offsets[j-1]) {
+                  debug(DEBUG_ERROR, "STOR", "corrupted offset at file record %d", j);
+                  MemPtrFree(offsets);
+                  DmDeleteDatabase(0, dbID);
+                  FileClose(f);
+                  return err;
+                }
                 i += get1(&dummy8, database, i);
                 i += get1(&dummy8, database, i);
                 i += get1(&dummy8, database, i);
@@ -4398,7 +4458,7 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
               }
               i = firstOffset = offsets[0];
               for (j = 0; j < numRecs; j++) {
-                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : MemPtrSize(bufferP) - offsets[j];
+                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : bufferSize - offsets[j];
                 if (size > 8) {
                   debug(DEBUG_TRACE, "STOR", "stream record %u data %u", j, size - 8);
                   FileWrite(f, (UInt8 *)bufferP + offsets[j] + 8, 1, size - 8, &err);
@@ -4423,13 +4483,35 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
                 i += get4b(&resTypes[j], database, i);
                 i += get2b(&resIDs[j], database, i);
                 i += get4b(&offsets[j], database, i);
+                if (j > 0 && offsets[j] < offsets[j-1]) {
+                  debug(DEBUG_ERROR, "STOR", "corrupted offset at resource %d", j);
+                  MemPtrFree(resTypes);
+                  MemPtrFree(resIDs);
+                  MemPtrFree(uniqueIDs);
+                  MemPtrFree(attrs);
+                  MemPtrFree(offsets);
+                  DmCloseDatabase(dbRef);
+                  DmDeleteDatabase(0, dbID);
+                  return err;
+                }
               }
               i = firstOffset = offsets[0];
               for (j = 0; j < numRecs; j++) {
-                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : MemPtrSize(bufferP) - offsets[j];
+                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : bufferSize - offsets[j];
+                if (size >= bufferSize) {
+                  debug(DEBUG_ERROR, "STOR", "corrupted size at resource %d", j);
+                  MemPtrFree(resTypes);
+                  MemPtrFree(resIDs);
+                  MemPtrFree(uniqueIDs);
+                  MemPtrFree(attrs);
+                  MemPtrFree(offsets);
+                  DmCloseDatabase(dbRef);
+                  DmDeleteDatabase(0, dbID);
+                  return err;
+                }
                 pumpkin_id2s(resTypes[j], st);
                 debug(DEBUG_INFO, "STOR", "DmCreateDatabaseFromImage res %d type '%s' id %d size %u", j, st, resIDs[j], size);
-                DmNewResourceEx(dbRef, resTypes[j], resIDs[j], size, &database[offsets[j]]);
+                DmNewResourceEx(dbRef, resTypes[j], resIDs[j], size, &database[offsets[j]], false);
               }
               err = errNone;
             } else {
@@ -4437,6 +4519,11 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
                 i += get4b(&offsets[j], database, i);
                 if (j > 0 && offsets[j] < offsets[j-1]) {
                   debug(DEBUG_ERROR, "STOR", "corrupted offset at record %d", j);
+                  MemPtrFree(resTypes);
+                  MemPtrFree(resIDs);
+                  MemPtrFree(uniqueIDs);
+                  MemPtrFree(attrs);
+                  MemPtrFree(offsets);
                   DmCloseDatabase(dbRef);
                   DmDeleteDatabase(0, dbID);
                   return err;
@@ -4452,9 +4539,9 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
               }
               i = firstOffset = offsets[0];
               for (j = 0; j < numRecs; j++) {
-                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : MemPtrSize(bufferP) - offsets[j];
+                size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : bufferSize - offsets[j];
                 index = dmMaxRecordIndex;
-                DmNewRecordEx(dbRef, &index, size, &database[offsets[j]], uniqueIDs[j], attrs[j], uniqueIDs[j] != 0);
+                DmNewRecordEx(dbRef, &index, size, &database[offsets[j]], uniqueIDs[j], attrs[j], uniqueIDs[j] != 0, false);
               }
               if (StoWriteIndex(sto, db) == 0) {
                 err = errNone;
@@ -4471,7 +4558,7 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
 
           appInfoSize = 0;
           sortInfoSize = 0;
-          if (firstOffset == 0) firstOffset = MemPtrSize(bufferP);
+          if (firstOffset == 0) firstOffset = bufferSize;
 
           if (appInfo) {
             if (sortInfo) {
@@ -4514,6 +4601,10 @@ Err DmCreateDatabaseFromImage(MemPtr bufferP) {
   }
 
   return err;
+}
+
+Err DmCreateDatabaseFromImage(MemPtr bufferP) {
+  return DmCreateDatabaseFromImageEx(bufferP, MemPtrSize(bufferP));
 }
 
 #if 0
@@ -4616,6 +4707,7 @@ static void StoDecodeResource(storage_handle_t *res, Boolean decoded) {
       case 'pFNT': // XXX SmallBasic defines a v1 font resource with type 'pFNT'
       case '_Fnt': // XXX HandyShop2 defines a v1 font resource with type '_Fnt'
       case 'font': // XXX TealPaint  defines a v2 font resource with type 'font'
+      case 'Font': // XXX Runes      defines a v2 font resource with type 'Font'
         get2b(&ftype, res->buf, 0);
         if (ftype == 0x9000) {
           debug(DEBUG_TRACE, "STOR", "decoding font v1 resource %s %d", st, res->d.res.id);
@@ -4705,7 +4797,8 @@ MemHandle MemHandleNew(UInt32 size) {
   }
 
   StoCheckErr(err);
-  debug(DEBUG_TRACE, "STOR", "MemHandleNew %u 0x%08X %p", size, (uint32_t)(h ? (uint8_t *)h - sto->base : 0), h);
+  //debug(DEBUG_TRACE, "STOR", "MemHandleNew %u 0x%08X %p", size, (uint32_t)(h ? (uint8_t *)h - sto->base : 0), h);
+  debug(DEBUG_TRACE, "STOR", "MemHandleNew %u 0x%08X %p", size, ptr2addr(sto->base, h), h);
   return h;
 }
 
@@ -4715,10 +4808,16 @@ Err MemHandleFree(MemHandle hh) {
   char st[8];
   Err err = dmErrInvalidParam;
 
-  debug(DEBUG_TRACE, "STOR", "MemHandleFree 0x%08X %p", (uint32_t)(hh ? (uint8_t *)hh - sto->base : 0), hh);
+  //debug(DEBUG_TRACE, "STOR", "MemHandleFree 0x%08X %p", (uint32_t)(hh ? (uint8_t *)hh - sto->base : 0), hh);
+  debug(DEBUG_TRACE, "STOR", "MemHandleFree 0x%08X %p", ptr2addr(sto->base, hh), hh);
 
   if (hh) {
     h = (storage_handle_t *)hh;
+    if (h->magic != HANDLE_MAGIC) {
+      debug(DEBUG_INFO, "STOR", "MemHandleFree %p trying to free a non handle", h);
+      h = MemPtrRecoverHandle(h);
+    }
+
     switch (h->htype & ~STO_INFLATED) {
       case STO_TYPE_MEM:
         if (h->buf) {
@@ -4761,7 +4860,6 @@ MemPtr MemHandleLockEx(MemHandle h, Boolean decoded) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_handle_t *handle;
   DmOpenRef dbRef;
-  uint8_t *ram;
   void *p = NULL;
   Err err = dmErrInvalidParam;
 
@@ -4796,12 +4894,13 @@ MemPtr MemHandleLockEx(MemHandle h, Boolean decoded) {
           }
           handle->lockCount++;
           if (pumpkin_is_m68k() && handle->d.res.writable) {
+            debug(DEBUG_INFO, "STOR", "lock will return original resource because db is writable");
             decoded = false;
           }
           p = decoded && handle->d.res.decoded ? handle->d.res.decoded : handle->buf;
           if (p && handle->d.res.type == bitmapRsc) {
-            ram = pumpkin_heap_base();
-            debug(DEBUG_TRACE, "logmem", "lock heap %s %u %u", "Bitmap", (uint32_t)((uint8_t *)p - ram), handle->size);
+            //debug(DEBUG_TRACE, "logmem", "lock heap %s %u %u", "Bitmap", (uint32_t)((uint8_t *)p - sto->base), handle->size);
+            debug(DEBUG_TRACE, "logmem", "lock heap %s %u %u", "Bitmap", ptr2addr(sto->base, p), handle->size);
           }
           err = errNone;
           break;
@@ -4825,7 +4924,6 @@ MemPtr MemHandleLock(MemHandle h) {
 Err MemHandleUnlock(MemHandle h) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_handle_t *handle;
-  uint8_t *ram;
   Err err = dmErrInvalidParam;
 
   if (h) {
@@ -4844,8 +4942,8 @@ Err MemHandleUnlock(MemHandle h) {
             debug(DEBUG_ERROR, "STOR", "MemHandleUnlock %p type %d not inflated", handle, handle->htype);
           }
           if ((handle->htype & ~STO_INFLATED) == STO_TYPE_RES && handle->d.res.type == bitmapRsc && handle->buf) {
-            ram = pumpkin_heap_base();
-            debug(DEBUG_TRACE, "logmem", "unlock heap %s %u %u", "Bitmap", (uint32_t)((uint8_t *)handle->buf - ram), handle->size);
+            //debug(DEBUG_TRACE, "logmem", "unlock heap %s %u %u", "Bitmap", (uint32_t)((uint8_t *)handle->buf - sto->base), handle->size);
+            debug(DEBUG_TRACE, "logmem", "unlock heap %s %u %u", "Bitmap", ptr2addr(sto->base, handle->buf), handle->size);
           }
           handle->lockCount--;
           err = errNone;
@@ -4855,7 +4953,8 @@ Err MemHandleUnlock(MemHandle h) {
           break;
       }
     } else {
-      debug(DEBUG_ERROR, "STOR", "MemHandleUnlock 0x%08X handle is not locked", (uint32_t)((uint8_t *)h - sto->base));
+      //debug(DEBUG_ERROR, "STOR", "MemHandleUnlock 0x%08X handle is not locked", (uint32_t)((uint8_t *)h - sto->base));
+      debug(DEBUG_ERROR, "STOR", "MemHandleUnlock 0x%08X handle is not locked", ptr2addr(sto->base, h));
     }
   }
 
@@ -4905,10 +5004,12 @@ Err MemChunkFree(MemPtr chunkDataP) {
   debug(DEBUG_TRACE, "STOR", "MemChunkFree %p", chunkDataP);
   if (chunkDataP) {
     if ((h = MemPtrRecoverHandle(chunkDataP)) != NULL) {
-      debug(DEBUG_TRACE, "STOR", "MemChunkFree handle 0x%08X", (uint32_t)((uint8_t *)h - sto->base));
+      //debug(DEBUG_TRACE, "STOR", "MemChunkFree handle 0x%08X", (uint32_t)((uint8_t *)h - sto->base));
+      debug(DEBUG_TRACE, "STOR", "MemChunkFree handle 0x%08X", ptr2addr(sto->base, h));
       switch (h->htype & ~STO_INFLATED) {
         case STO_TYPE_MEM:
-          debug(DEBUG_TRACE, "STOR", "MemChunkFree memory %p 0x%08X", chunkDataP, (uint32_t)((uint8_t *)h - sto->base));
+          //debug(DEBUG_TRACE, "STOR", "MemChunkFree memory %p 0x%08X", chunkDataP, (uint32_t)((uint8_t *)h - sto->base));
+          debug(DEBUG_TRACE, "STOR", "MemChunkFree memory %p 0x%08X", chunkDataP, ptr2addr(sto->base, h));
           if (h->buf) StoPtrFree(h->buf);
           pumpkin_heap_free(h, "Handle");
           err = errNone;
@@ -4946,7 +5047,10 @@ Err MemMove(void *dstP, const void *sP, Int32 numBytes) {
 
 Err MemSet(void *dstP, Int32 numBytes, UInt8 value) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
-  if (dstP == NULL) ErrFatalDisplayEx("MemSet NULL", 1);
+  if (dstP == NULL) {
+    if (numBytes == 0) return errNone;
+    ErrFatalDisplayEx("MemSet NULL", 1);
+  }
   if (numBytes > 0) {
     sys_memset(dstP, value, numBytes);
   }
@@ -5114,9 +5218,31 @@ UInt16 MemPtrHeapID(MemPtr p) {
   return 0;
 }
 
+// Return true if the given pointer is part of a data storage heap;
+// if not, it is a pointer in the dynamic heap.
+// XXX MotoGear depends on this function returning the correct value
 Boolean MemPtrDataStorage(MemPtr p) {
-  //return false;
-  return true;
+  //return true;
+  MemHandle h;
+  storage_handle_t *handle;
+  Boolean dataStorage = false;
+
+  if ((h = MemPtrRecoverHandle(p)) != NULL) {
+    handle = (storage_handle_t *)h;
+
+    switch (handle->htype & ~STO_INFLATED) {
+      case STO_TYPE_MEM:
+        dataStorage = false;
+        break;
+      case STO_TYPE_REC:
+      case STO_TYPE_RES:
+      case STO_TYPE_FILE:
+        dataStorage = true;
+        break;
+    }
+  }
+
+  return dataStorage;
 }
 
 UInt16 MemPtrCardNo(MemPtr p) {
@@ -5316,7 +5442,8 @@ LocalID MemHandleToLocalID(MemHandle h) {
         case STO_TYPE_MEM:
         case STO_TYPE_REC:
         case STO_TYPE_RES:
-          id = (uint8_t *)handle - sto->base;
+          //id = (uint8_t *)handle - sto->base;
+          id = ptr2addr(sto->base, handle);
           err = errNone;
           break;
         default:
@@ -5369,7 +5496,8 @@ MemPtr MemLocalIDToGlobal(LocalID local, UInt16 cardNo) {
   Err err = memErrInvalidParam;
 
   if (local > 0 && local < sto->size) {
-    h = (storage_handle_t *)(sto->base + local);
+    //h = (storage_handle_t *)(sto->base + local);
+    h = (storage_handle_t *)addr2ptr(sto->base, local);
     err = errNone;
   }
 
@@ -5393,7 +5521,8 @@ MemPtr MemLocalIDToPtr(LocalID local, UInt16 cardNo) {
   Err err = memErrInvalidParam;
 
   if (local > 0 && local < sto->size) {
-    h = (storage_handle_t *)(sto->base + local);
+    //h = (storage_handle_t *)(sto->base + local);
+    h = (storage_handle_t *)addr2ptr(sto->base, local);
     if (h->magic == HANDLE_MAGIC) {
       if (h->htype == (STO_TYPE_MEM | STO_INFLATED) && h->lockCount > 0) {
         p = h->buf;
@@ -5418,7 +5547,8 @@ MemPtr MemLocalIDToLockedPtr(LocalID local, UInt16 cardNo) {
   Err err = memErrInvalidParam;
 
   if (local < (sto->size - sizeof(storage_handle_t))) {
-    h = (storage_handle_t *)(sto->base + local);
+    //h = (storage_handle_t *)(sto->base + local);
+    h = (storage_handle_t *)addr2ptr(sto->base, local);
     if (h->magic == HANDLE_MAGIC) {
       if ((h->htype == (STO_TYPE_MEM | STO_INFLATED) || h->htype == (STO_TYPE_REC | STO_INFLATED)) && h->lockCount < 14) {
         h->lockCount++;
@@ -5438,7 +5568,8 @@ MemHandle MemLocalIDToHandle(LocalID local) {
   Err err = memErrInvalidParam;
 
   if (local > 0 && local < sto->size) {
-    h = (storage_handle_t *)(sto->base + local);
+    //h = (storage_handle_t *)(sto->base + local);
+    h = (storage_handle_t *)addr2ptr(sto->base, local);
     if (h->magic == HANDLE_MAGIC) {
       err = errNone;
     }
@@ -5578,7 +5709,7 @@ static int StoCompareHandle(const void *e1, const void *e2) {
   Boolean free1, free2;
   vfs_file_t *f;
   char buf[VFS_PATH];
-  UInt8 *b;
+  //UInt8 *b;
   UInt32 a;
   int r = 0;
 
@@ -5636,9 +5767,12 @@ static int StoCompareHandle(const void *e1, const void *e2) {
       sto->recInfo[6] = (h2->d.rec.uniqueID >>  8) & 0xFF;
       sto->recInfo[7] = (h2->d.rec.uniqueID >>  0) & 0xFF;
 
-      b = sto->base;
-      a = sto->appInfoH ? (UInt8 *)sto->appInfoH - b : 0;
-      r = CallDmCompare(sto->comparF68K, b1 ? b1 - b : 0, b2 ? b2 - b : 0, sto->other, &sto->recInfo[0] - b, &sto->recInfo[4] - b, a);
+      //b = sto->base;
+      //a = sto->appInfoH ? (UInt8 *)sto->appInfoH - b : 0;
+      a = ptr2addr(sto->base, sto->appInfoH);
+      //r = CallDmCompare(sto->comparF68K, b1 ? b1 - b : 0, b2 ? b2 - b : 0, sto->other, &sto->recInfo[0] - b, &sto->recInfo[4] - b, a);
+      r = CallDmCompare(sto->comparF68K, ptr2addr(sto->base, b1), ptr2addr(sto->base, b2), sto->other,
+        ptr2addr(sto->base, &sto->recInfo[0]), ptr2addr(sto->base, &sto->recInfo[4]), a);
     }
 
     if (free1) pumpkin_heap_free(b1, "TmpHandleBuf");

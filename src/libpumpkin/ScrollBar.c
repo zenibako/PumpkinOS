@@ -1,6 +1,7 @@
 #include <PalmOS.h>
 
 #include "FormAccessor.h"
+#include "WindowAccessor.h"
 #include "debug.h"
 
 #define ROD_MARGIN 2
@@ -52,6 +53,8 @@ void SclSetScrollBar(ScrollBarType *bar, Int16 value, Int16 min, Int16 max, Int1
       debug(DEBUG_TRACE, "Scroll", "SclSetScrollBar must redraw");
       if (FrmObjectGetFlag(bar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible)) {
         SclDrawScrollBar(bar);
+      } else {
+        debug(DEBUG_TRACE, "Scroll", "SclSetScrollBar do not redraw because it is not visible");
       }
     }
   }
@@ -74,7 +77,7 @@ void SclDrawScrollBar(ScrollBarType *bar) {
   RGBColorType rgb;
   Int16 value, minValue, maxValue, pageSize;
   UInt16 numPages, w, h, x, y, d;
-  Boolean vertical;
+  Boolean dialog, vertical;
 
   if (bar) {
     RctSetRectFromAddr(&bounds, bar, FormScrollBarFieldRectX);
@@ -85,18 +88,15 @@ void SclDrawScrollBar(ScrollBarType *bar) {
 
     vertical = bounds.extent.y > bounds.extent.x;
 
-    debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar min=%d value=%d max=%d bounds=(%d,%d,%d,%d)",
-      minValue, value, maxValue, bounds.topLeft.x, bounds.topLeft.y, bounds.extent.x, bounds.extent.y);
-    formFill = UIColorGetTableEntryIndex(UIFormFill);
+    debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar min=%d value=%d max=%d page=%d bounds=(%d,%d,%d,%d)",
+      minValue, value, maxValue, pageSize, bounds.topLeft.x, bounds.topLeft.y, bounds.extent.x, bounds.extent.y);
+    dialog = WinGetFlag(FrmGetWindowHandle(FrmGetActiveForm()), WindowFlagModal);
+    formFill = UIColorGetTableEntryIndex(dialog ? UIDialogFill : UIFormFill);
+
     oldb = WinSetBackColor(formFill);
-    FrmObjectSetFlag(bar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible, 0);
+    WinEraseRectangle(&bounds, 0);
 
-    if (minValue == 0 && maxValue == 0) {
-      WinEraseRectangle(&bounds, 0);
-
-    } else if (minValue < maxValue && pageSize > 0) {
-      WinEraseRectangle(&bounds, 0);
-
+    if (pageSize > 0 && minValue < maxValue) {
       if (vertical) {
         d = bounds.extent.x >= 6 ? 4 : 2;
 
@@ -136,6 +136,7 @@ void SclDrawScrollBar(ScrollBarType *bar) {
         rect.extent.y = h;
         rect.topLeft.x = bounds.topLeft.x + ROD_MARGIN;
         rect.extent.x = bounds.extent.x - 2*ROD_MARGIN;
+        debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar vertical car %d,%d,%d,%d", rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y);
         WinSetBackColor(scrollFore);
         WinEraseRectangle(&rect, 0);
 
@@ -178,16 +179,19 @@ void SclDrawScrollBar(ScrollBarType *bar) {
         rect.extent.x = w;
         rect.topLeft.y = bounds.topLeft.y + ROD_MARGIN;
         rect.extent.y = bounds.extent.y - 2*ROD_MARGIN;
+        debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar horizontal car %d,%d,%d,%d", rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y);
         WinSetBackColor(scrollFore);
         WinEraseRectangle(&rect, 0);
       }
 
-      FrmObjectSetFlag(bar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible, 1);
-      debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar car %d,%d,%d,%d", rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y);
-
       WinSetForeColor(oldf);
+
+    } else {
+      debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar not drawn");
     }
+
     WinSetBackColor(oldb);
+    FrmObjectSetFlag(bar, frmScrollBarObj, FormScrollBarFieldAttr, ScrollBarFlagVisible, 1);
     debug(DEBUG_TRACE, "Scroll", "SclDrawScrollBar end");
   }
 }

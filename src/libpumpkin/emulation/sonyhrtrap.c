@@ -147,6 +147,17 @@ void palmos_sonyhrtrap(uint16_t trap) {
       debug(DEBUG_TRACE, "EmuPalmOS", "HRWinFillLine(%u, x1=%d, y1=%d, x2=%d, y2=%d)", refNum, x1, y1, x2, y2);
       }
       break;
+    case HRTrapWinEraseLine: {
+      //void HRWinEraseLine(UInt16 refNum, Coord x1, Coord y1, Coord x2, Coord y2)
+      uint16_t refNum = ARG16;
+      int16_t x1 = ARG16;
+      int16_t y1 = ARG16;
+      int16_t x2 = ARG16;
+      int16_t y2 = ARG16;
+      HRWinEraseLine(refNum, x1, y1, x2, y2);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRWinEraseLine(%u, x1=%d, y1=%d, x2=%d, y2=%d)", refNum, x1, y1, x2, y2);
+      }
+      break;
     case HRTrapWinDrawPixel: {
       //void HRWinDrawPixel(UInt16 refNum, Coord x, Coord y)
       uint16_t refNum = ARG16;
@@ -179,6 +190,18 @@ void palmos_sonyhrtrap(uint16_t trap) {
         refNum, rP, rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y, cornerDiam);
       }
       break;
+    case HRTrapWinPaintRectangle: {
+      //void HRWinPaintRectangle(UInt16 refNum, RectangleType *rP, UInt16 cornerDiam)
+      uint16_t refNum = ARG16;
+      uint32_t rP = ARG32;
+      uint16_t cornerDiam = ARG16;
+      RectangleType rect;
+      decode_rectangle(rP, &rect);
+      HRWinPaintRectangle(refNum, &rect, cornerDiam);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRWinPaintRectangle(%u, rP=0x%08X [%d,%d,%d,%d], cornerDiam=%d)",
+        refNum, rP, rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y, cornerDiam);
+      }
+      break;
     case HRTrapWinEraseRectangle: {
       //void HRWinEraseRectangle(UInt16 refNum, RectangleType *rP, UInt16 cornerDiam)
       uint16_t refNum = ARG16;
@@ -201,6 +224,18 @@ void palmos_sonyhrtrap(uint16_t trap) {
       HRWinEraseRectangleFrame(refNum, frame, &rect);
       debug(DEBUG_TRACE, "EmuPalmOS", "HRWinEraseRectangleFrame(%u, frame=0x%04X rP=0x%08X [%d,%d,%d,%d])",
         refNum, frame, rP, rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y);
+      }
+      break;
+    case HRTrapWinInvertRectangle: {
+      // void HRWinInvertRectangle(UInt16 refNum, RectangleType *rP, UInt16 cornerDiam)
+      uint16_t refNum = ARG16;
+      uint32_t rP = ARG32;
+      uint16_t cornerDiam = ARG16;
+      RectangleType rect;
+      decode_rectangle(rP, &rect);
+      HRWinInvertRectangle(refNum, &rect, cornerDiam);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRTrapWinInvertRectangle(%u, rP=0x%08X [%d,%d,%d,%d], cornerDiam=%u)",
+        refNum, rP, rect.topLeft.x, rect.topLeft.y, rect.extent.x, rect.extent.y, cornerDiam);
       }
       break;
     case HRTrapWinInvertRectangleFrame: {
@@ -247,6 +282,17 @@ void palmos_sonyhrtrap(uint16_t trap) {
       BitmapType *bitmap = emupalmos_trap_in(bitmapP, trap, 1);
       HRWinDrawBitmap(refNum, bitmap, x, y);
       debug(DEBUG_TRACE, "EmuPalmOS", "HRWinDrawBitmap(%u, bitmapP=0x%08X, x=%d, y=%d)", refNum, bitmapP, x, y);
+      }
+      break;
+    case HRTrapWinPaintBitmap: {
+      //void HRWinPaintBitmap(UInt16 refNum, BitmapType *bitmapP, Coord x, Coord y)
+      uint16_t refNum = ARG16;
+      uint32_t bitmapP = ARG32;
+      int16_t x = ARG16;
+      int16_t y = ARG16;
+      BitmapType *bitmap = emupalmos_trap_in(bitmapP, trap, 1);
+      HRWinPaintBitmap(refNum, bitmap, x, y);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRWinPaintBitmap(%u, bitmapP=0x%08X, x=%d, y=%d)", refNum, bitmapP, x, y);
       }
       break;
     case HRTrapBmpCreate: {
@@ -325,6 +371,16 @@ void palmos_sonyhrtrap(uint16_t trap) {
       debug(DEBUG_TRACE, "EmuPalmOS", "HRWinCopyRectangle(%u, 0x%08X, 0x%08X, 0x%08X, %d, %d, %u)", refNum, srcWinP, dstWinP, srcRectP, destX, destY, mode);
       }
       break;
+    case HRTrapWinGetPixel: {
+      //IndexedColorType HRWinGetPixel(UInt16 refNum, Coord x, Coord y)
+      uint16_t refNum = ARG16;
+      int16_t x = ARG16;
+      int16_t y = ARG16;
+      IndexedColorType color = HRWinGetPixel(refNum, x, y);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRWinGetPixel(%u, x=%d, y=%d): %d", refNum, x, y, color);
+      m68k_set_reg(M68K_REG_D0, color);
+      }
+      break;
     case HRTrapWinGetPixelRGB: {
       //Err HRWinGetPixelRGB(UInt16 refNum, Coord x, Coord y, RGBColorType *rgbP)
       uint16_t refNum = ARG16;
@@ -390,6 +446,27 @@ void palmos_sonyhrtrap(uint16_t trap) {
       UInt16 r = HRFntWordWrap(refNum, chars, maxWidth);
       debug(DEBUG_TRACE, "EmuPalmOS", "HRFntWordWrap(%u, chars=0x%08X [%s], maxWidth=%u): %u", refNum, charsP, chars, maxWidth, r);
       m68k_set_reg(M68K_REG_D0, r);
+      }
+      break;
+    case HRTrapFntSetFont: {
+      // HRFontID HRFntSetFont(UInt16 refNum, HRFontID font)
+      uint16_t refNum = ARG16;
+      uint8_t font = ARG8;
+      HRFontID r = HRFntSetFont(refNum, font);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRFntSetFont(%u, font=%u): %u", refNum, font, r);
+      m68k_set_reg(M68K_REG_D0, r);
+      }
+      break;
+    case HRTrapWinGetDisplayExtent: {
+      // void HRWinGetDisplayExtent(UInt16 refNum, Coord *extentX, Coord *extentY)
+      uint16_t refNum = ARG16;
+      uint32_t extentXP = ARG32;
+      uint32_t extentYP = ARG32;
+      Coord extentX, extentY;
+      HRWinGetDisplayExtent(refNum, &extentX, &extentY);
+      if (extentXP) m68k_write_memory_16(extentXP, extentX);
+      if (extentYP) m68k_write_memory_16(extentYP, extentY);
+      debug(DEBUG_TRACE, "EmuPalmOS", "HRWinGetDisplayExtent(%u, 0x%08X, 0x%08X", refNum, extentXP, extentYP);
       }
       break;
     default:

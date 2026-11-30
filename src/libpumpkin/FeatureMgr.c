@@ -28,6 +28,8 @@
 
 #define sonySysInfoSize 42
 
+#define featureDBType    'ftDB'
+
 typedef struct {
   UInt32 creator;
   UInt16 featureNum;
@@ -40,11 +42,25 @@ typedef struct {
   UInt32 numFeatures;
   RegFeatureType *reg;
   UInt32 regSize;
-  UInt8 *sonySysInfo, *ram;
+  UInt8 *sonySysInfo;
+  DmOpenRef dbRef;
 } ftr_module_t;
+
+static char *getFeatureDBName(char *name) {
+  UInt32 creator;
+  char s[8];
+
+  creator = pumpkin_get_app_creator();
+  pumpkin_id2s(creator, s);
+  StrNPrintF(name, dmDBNameLength, "FeatureDB_%02X%02X%02X%02X", s[0], s[1], s[2], s[3]);
+
+  return name;
+}
 
 int FtrInitModule(void) {
   ftr_module_t *module;
+  char name[dmDBNameLength];
+  LocalID dbID;
 
   if ((module = sys_calloc(1, sizeof(ftr_module_t))) == NULL) {
     return -1;
@@ -56,6 +72,11 @@ int FtrInitModule(void) {
     put4b(sonySysFtrSysInfoLibrHR, module->sonySysInfo, 8);   // libr
   }
 
+  getFeatureDBName(name);
+  if ((dbID = DmFindDatabase(0, name)) != 0) {
+    DmDeleteDatabase(0, dbID);
+  }
+
   module->reg = pumpkin_reg_get(pumpkin_get_app_creator(), regFeatureID, &module->regSize);
   pumpkin_set_local_storage(ftr_key, module);
 
@@ -64,8 +85,17 @@ int FtrInitModule(void) {
 
 int FtrFinishModule(void) {
   ftr_module_t *module = (ftr_module_t *)pumpkin_get_local_storage(ftr_key);
+  char name[dmDBNameLength];
+  LocalID dbID;
 
   if (module) {
+    if (module->dbRef) {
+      DmCloseDatabase(module->dbRef);
+      getFeatureDBName(name);
+      if ((dbID = DmFindDatabase(0, name)) != 0) {
+        DmDeleteDatabase(0, dbID);
+      }
+    }
     if (module->sonySysInfo) MemPtrFree(module->sonySysInfo);
     if (module->reg) MemPtrFree(module->reg);
     sys_free(module);
@@ -76,6 +106,44 @@ int FtrFinishModule(void) {
 
 Err FtrInit(void) {
   return errNone;
+}
+
+char *FtrPsysName(UInt32 num) {
+  char *s = NULL;
+
+  switch (num) {
+    case  1: s = "sysFtrNumROMVersion"; break;
+    case  2: s = "sysFtrNumProcessorID"; break;
+    case  3: s = "sysFtrNumBacklight"; break;
+    case  4: s = "sysFtrNumEncryption"; break;
+    case  5: s = "sysFtrNumCountry"; break;
+    case  6: s = "sysFtrNumLanguage"; break;
+    case  7: s = "sysFtrNumDisplayDepth"; break;
+    case  8: s = "sysFtrNumHwrMiscFlags"; break;
+    case  9: s = "sysFtrNumHwrMiscFlagsExt"; break;
+    case 10: s = "sysFtrNumIntlMgr"; break;
+    case 11: s = "sysFtrNumEncoding"; break;
+    case 12: s = "sysFtrDefaultFont"; break;
+    case 13: s = "sysFtrDefaultBoldFont"; break;
+    case 14: s = "sysFtrNumGremlinsSupportGlobals"; break;
+    case 15: s = "sysFtrNumVendor"; break;
+    case 16: s = "sysFtrNumCharEncodingFlags"; break;
+    case 17: s = "sysFtrNumNotifyMgrVersion"; break;
+    case 18: s = "sysFtrNumOEMROMVersion"; break;
+    case 19: s = "sysFtrNumErrorCheckLevel"; break;
+    case 20: s = "sysFtrNumOEMCompanyID"; break;
+    case 21: s = "sysFtrNumOEMDeviceID"; break;
+    case 22: s = "sysFtrNumOEMHALID"; break;
+    case 23: s = "sysFtrNumDefaultCompression"; break;
+    case 24: s = "sysFtrNumWinVersion"; break;
+    case 25: s = "sysFtrNumAccessorTrapPresent"; break;
+    case 26: s = "sysFtrNumInputAreaFlags"; break;
+    case 27: s = "sysFtrNumUIHardwareFlags"; break;
+    case 31: s = "sysFtrNumDmAutoBackup"; break;
+    case 32: s = "sysFtrNumFiveWayNavVersion"; break;
+  }
+
+  return s;
 }
 
 static Err FtrGetEx(UInt32 creator, UInt16 featureNum, UInt32 *valueP, Boolean *ptr) {
@@ -317,7 +385,8 @@ static Err FtrGetEx(UInt32 creator, UInt16 featureNum, UInt32 *valueP, Boolean *
           if (module->sonySysInfo) {
             // this feature will be meaninful only for m68k apps
             ram = pumpkin_heap_base();
-            *valueP = module->sonySysInfo - ram;
+            //*valueP = module->sonySysInfo - ram;
+            *valueP = ptr2addr(ram, module->sonySysInfo);
             err = errNone;
           }
           break;
@@ -418,7 +487,8 @@ Err FtrGetPtr(UInt32 creator, UInt16 featureNum, void **valueP) {
   if ((err = FtrGetEx(creator, featureNum, &value, &ptr)) == errNone) {
     if (ptr) {
       ram = pumpkin_heap_base();
-      *valueP = ram + value;
+      //*valueP = ram + value;
+      *valueP = addr2ptr(ram, value);
     } else {
       err = ftrErrNoSuchFeature;
     }
@@ -491,19 +561,44 @@ Err FtrGetByIndex(UInt16 index, Boolean romTable, UInt32 *creatorP, UInt16 *numP
   return sysErrParamErr;
 }
 
+static DmOpenRef getFeatureDB(void) {
+  ftr_module_t *module = (ftr_module_t *)pumpkin_get_local_storage(ftr_key);
+  LocalID dbID;
+  char name[dmDBNameLength];
+  
+  if (module->dbRef == NULL) {
+    getFeatureDBName(name);
+    if ((dbID = DmFindDatabase(0, name)) == 0) {
+      DmCreateDatabase(0, name, pumpkin_get_app_creator(), featureDBType, false);
+      dbID = DmFindDatabase(0, name);
+    }
+    module->dbRef = dbID ? DmOpenDatabase(0, dbID, dmModeReadWrite) : NULL;
+  }
+
+  return module->dbRef;
+}
+
 Err FtrPtrNew(UInt32 creator, UInt16 featureNum, UInt32 size, void **newPtrP) {
+  DmOpenRef dbRef;
+  MemHandle h;
   UInt8 *p, *ram;
+  UInt16 index;
   UInt32 value;
   Err err = memErrInvalidParam;
 
-  if ((p = MemPtrNew(size)) != NULL) {
-    ram = pumpkin_heap_base();
-    value = p - ram;
-    if ((err = FtrSetEx(creator, featureNum, value, true)) == errNone) {
-      *newPtrP = p;
-      err = errNone;
-    } else {
-      MemPtrFree(p);
+  dbRef = getFeatureDB();
+  index = 0xffff;
+  if (dbRef && (h = DmNewRecordEx(dbRef, &index, size, NULL, 0, 0, false, true)) != NULL) {
+    if ((p = MemHandleLock(h)) != NULL) {
+      ram = pumpkin_heap_base();
+      value = ptr2addr(ram, p);
+      if ((err = FtrSetEx(creator, featureNum, value, true)) == errNone) {
+        *newPtrP = p;
+        err = errNone;
+      } else {
+        MemHandleUnlock(h);
+        DmRemoveRecord(dbRef, index);
+      }
     }
   }
 
@@ -511,7 +606,10 @@ Err FtrPtrNew(UInt32 creator, UInt16 featureNum, UInt32 size, void **newPtrP) {
 }
 
 Err FtrPtrFree(UInt32 creator, UInt16 featureNum) {
+  DmOpenRef dbRef;
+  MemHandle h;
   UInt8 *p, *ram;
+  UInt16 index;
   UInt32 value;
   Boolean ptr;
   Err err = memErrInvalidParam;
@@ -519,8 +617,13 @@ Err FtrPtrFree(UInt32 creator, UInt16 featureNum) {
   if ((err = FtrGetEx(creator, featureNum, &value, &ptr)) == errNone) {
     if (ptr) {
       ram = pumpkin_heap_base();
-      p = ram + value;
-      MemPtrFree(p);
+      p = addr2ptr(ram, value);
+      if ((h = MemPtrRecoverHandle(p)) != NULL) {
+        MemHandleUnlock(h);
+        if ((index = DmSearchRecord(h, &dbRef)) != 0xffff && dbRef == getFeatureDB()) {
+          DmRemoveRecord(dbRef, index);
+        }
+      }
       err = FtrUnregister(creator, featureNum);
     } else {
       err = memErrInvalidParam;
@@ -531,7 +634,10 @@ Err FtrPtrFree(UInt32 creator, UInt16 featureNum) {
 }
 
 Err FtrPtrResize(UInt32 creator, UInt16 featureNum, UInt32 newSize, void **newPtrP) {
+  DmOpenRef dbRef;
+  MemHandle h;
   UInt8 *p, *ram;
+  UInt16 index;
   UInt32 value;
   Boolean ptr;
   Err err = memErrInvalidParam;
@@ -539,9 +645,15 @@ Err FtrPtrResize(UInt32 creator, UInt16 featureNum, UInt32 newSize, void **newPt
   if ((err = FtrGetEx(creator, featureNum, &value, &ptr)) == errNone) {
     if (ptr) {
       ram = pumpkin_heap_base();
-      p = ram + value;
-      if ((err = MemPtrResize(p, newSize)) == errNone) {
-        *newPtrP = p;
+      p = addr2ptr(ram, value);
+      if ((h = MemPtrRecoverHandle(p)) != NULL) {
+        if ((dbRef = getFeatureDB()) != NULL) {
+          MemHandleUnlock(h);
+          if ((index = DmSearchRecord(h, &dbRef)) != 0xffff && dbRef == getFeatureDB()) {
+            DmResizeRecord(dbRef, index, newSize);
+            *newPtrP = MemHandleLock(h);
+          }
+        }
       }
     } else {
       err = memErrInvalidParam;

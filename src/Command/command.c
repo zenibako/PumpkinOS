@@ -252,7 +252,9 @@ static int command_getchar(void *data) {
     if (MenuHandleEvent(NULL, &event, &err)) continue;
     if (event.eType == appStopEvent) break;
     if (event.eType == nilEvent) {
-      pterm_cursor_blink(idata->t);
+      if (!MenuGetActiveMenu()) {
+        pterm_cursor_blink(idata->t);
+      }
       continue;
     }
     if (event.eType == keyDownEvent && !(event.data.keyDown.modifiers & commandKeyMask)) {
@@ -731,7 +733,9 @@ static Boolean MainFormHandleEvent(EventType *event) {
       break;
 
     case nilEvent:
-      pterm_cursor_blink(idata->t);
+      if (!MenuGetActiveMenu()) {
+        pterm_cursor_blink(idata->t);
+      }
       handled = true;
       break;
 
@@ -1444,30 +1448,32 @@ static int command_script_launch(int pe, void *data) {
   return 0;
 }
 
-static int ps_callback(int i, uint32_t id, char *name, int m68k, void *idata) {
+static int ps_callback(int i, uint32_t id, char *name, int m68k, uint32_t heapUsed, uint32_t heapSize, void *idata) {
   char tid[8], stype[8], screator[8];
   UInt32 type, creator;
   LocalID dbID;
-  Int16 r = -1;
 
   dbID = DmFindDatabase(0, name);
   if (dbID && DmDatabaseInfo(0, dbID, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &type, &creator) == errNone) {
-    sys_snprintf(tid, sizeof(tid)-1, "%3u", id);
-    command_puts(idata, tid);
-    command_putc(idata, ' ');
     pumpkin_id2s(type, stype);
-    command_puts(idata, stype);
-    command_putc(idata, ' ');
     pumpkin_id2s(creator, screator);
-    command_puts(idata, screator);
-    command_puts(idata, "    ");
-    command_puts(idata, name);
-    command_putc(idata, '\r');
-    command_putc(idata, '\n');
-    r = 0;
+  } else {
+    StrCopy(stype, "    ");
+    StrCopy(screator, "    ");
   }
 
-  return r;
+  sys_snprintf(tid, sizeof(tid)-1, "%3u", id);
+  command_puts(idata, tid);
+  command_putc(idata, ' ');
+  command_puts(idata, stype);
+  command_putc(idata, ' ');
+  command_puts(idata, screator);
+  command_puts(idata, "    ");
+  command_puts(idata, name);
+  command_putc(idata, '\r');
+  command_putc(idata, '\n');
+
+  return 0;
 }
 
 static int command_script_ps(int pe, void *data) {

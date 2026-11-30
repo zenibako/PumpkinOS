@@ -13,6 +13,7 @@
 #define ReducedMainMenu    1002
 #define AppListMenu        1003
 #define ReducedAppListMenu 1004
+#define TaskMenu           1005
 
 #define ErrorAlert     1001
 #define InfoAlert      1002
@@ -81,15 +82,22 @@
 #define heap64Ctl          2018
 #define enableSoundLbl     2019
 #define enableSoundCtl     2020
-#define fastScreenWriteLbl 2021
-#define fastScreenWriteCtl 2022
-#define armScreenWriteLbl  2023
-#define armScreenWriteCtl  2024
-#define lenientMemCheckLbl 2025
-#define lenientMemCheckCtl 2026
+#define armScreenWriteLbl  2021
+#define armScreenWriteCtl  2022
+#define lenientMemCheckLbl 2023
+#define lenientMemCheckCtl 2024
 
 #define handspringExtLbl   3001
 #define handspringExtCtl   3002
+#define acceptAnyEventLbl  3003
+#define acceptAnyEventCtl  3004
+#define os1CharsetLbl      3005
+#define os1CharsetCtl      3006
+#define useAfterReleaseLbl 3007
+#define useAfterReleaseCtl 3008
+#define localeLbl          3009
+#define localeCtl          3010
+#define localeLst          3011
 
 #define moveBmp     52001
 #define drawBmp     52002
@@ -121,5 +129,6 @@
 #define runCmd     10
 #define delCmd     11
 #define forkCmd    12
+#define killCmd    13
 
 #define fakeMonoFont 128

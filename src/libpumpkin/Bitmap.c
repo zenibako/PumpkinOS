@@ -15,109 +15,7 @@
 #include "storage.h"
 #include "pumpkin.h"
 #include "debug.h"
-#include "xalloc.h"
-
-typedef enum {
-  BitmapFlagCompressed,
-  BitmapFlagHasColorTable,
-  BitmapFlagHasTransparency,
-  BitmapFlagIndirect,
-  BitmapFlagForScreen,
-  BitmapFlagDirectColor,
-  BitmapFlagIndirectColorTable,
-  BitmapFlagNoDither,
-  BitmapFlagLittleEndian
-} BitmapFlagSelector;
-
-#define BitmapFlagAll 0xFFFF
-
-typedef enum {
-  BitmapFieldWidth = 0,
-  BitmapFieldHeight = 2,
-  BitmapFieldRowBytes = 4,
-  BitmapFieldFlags = 6,
-  BitmapFieldPixelSize = 8,
-  BitmapFieldVersion = 9
-} BitmapSelector;
-
-typedef enum {
-  BitmapV0FieldWidth = BitmapFieldWidth,
-  BitmapV0FieldHeight = BitmapFieldHeight,
-  BitmapV0FieldRowBytes = BitmapFieldRowBytes,
-  BitmapV0FieldFlags = BitmapFieldFlags,
-  BitmapV0FieldReserved1 = 8,
-  BitmapV0FieldReserved2 = 10,
-  BitmapV0FieldReserved3 = 12,
-  BitmapV0FieldReserved4 = 14,
-  BitmapV0HeaderSize = 16
-} BitmapV0Selector;
-
-typedef enum {
-  BitmapV1FieldWidth = BitmapFieldWidth,
-  BitmapV1FieldHeight = BitmapFieldHeight,
-  BitmapV1FieldRowBytes = BitmapFieldRowBytes,
-  BitmapV1FieldFlags = BitmapFieldFlags,
-  BitmapV1FieldPixelSize = BitmapFieldPixelSize,
-  BitmapV1FieldVersion = BitmapFieldVersion,
-  BitmapV1FieldNextDepthOffset = 10,
-  BitmapV1FieldReserved = 12,
-  BitmapV1HeaderSize = 16
-} BitmapV1Selector;
-
-#define BitmapV1FieldColorTable BitmapV1HeaderSize
-
-typedef enum {
-  BitmapV2FieldWidth = BitmapFieldWidth,
-  BitmapV2FieldHeight = BitmapFieldHeight,
-  BitmapV2FieldRowBytes = BitmapFieldRowBytes,
-  BitmapV2FieldFlags = BitmapFieldFlags,
-  BitmapV2FieldPixelSize = BitmapFieldPixelSize,
-  BitmapV2FieldVersion = BitmapFieldVersion,
-  BitmapV2FieldNextDepthOffset = 10,
-  BitmapV2FieldTransparentIndex = 12,
-  BitmapV2FieldCompressionType = 13,
-  BitmapV2FieldReserved = 14,
-  BitmapV2HeaderSize = 16
-} BitmapV2Selector;
-
-#define BitmapV2FieldColorTable BitmapV2HeaderSize
-
-typedef enum {
-  BitmapV3FieldWidth = BitmapFieldWidth,
-  BitmapV3FieldHeight = BitmapFieldHeight,
-  BitmapV3FieldRowBytes = BitmapFieldRowBytes,
-  BitmapV3FieldFlags = BitmapFieldFlags,
-  BitmapV3FieldPixelSize = BitmapFieldPixelSize,
-  BitmapV3FieldVersion = BitmapFieldVersion,
-  BitmapV3FieldSize = 10,
-  BitmapV3FieldPixelFormat = 11,
-  BitmapV3FieldUnused = 12,
-  BitmapV3FieldCompressionType = 13,
-  BitmapV3FieldDensity = 14,
-  BitmapV3FieldTransparentValue = 16,
-  BitmapV3FieldNextBitmapOffset = 20,
-  BitmapV3HeaderSize = 24
-} BitmapV3Selector;
-
-#define BitmapV3FieldColorTable BitmapV3HeaderSize
-
-#define BmpGetCommonField(bmp, selector) BmpGetSetCommonField(bmp, selector, 0, 0, false)
-#define BmpSetCommonField(bmp, selector, value) BmpGetSetCommonField(bmp, selector, 0, value, true)
-
-#define BmpGetCommonFlag(bmp, flagSelector) BmpGetSetCommonField(bmp, BitmapFieldFlags, flagSelector, 0, false)
-#define BmpSetCommonFlag(bmp, flagSelector, value) BmpGetSetCommonField(bmp, BitmapFieldFlags, flagSelector, value, true)
-
-#define BmpV0GetField(bmp, selector) BmpV0GetSetField(bmp, selector, 0, 0, false)
-#define BmpV0SetField(bmp, selector, value) BmpV0GetSetField(bmp, selector, 0, value, true)
-
-#define BmpV1GetField(bmp, selector) BmpV1GetSetField(bmp, selector, 0, 0, false)
-#define BmpV1SetField(bmp, selector, value) BmpV1GetSetField(bmp, selector, 0, value, true)
-
-#define BmpV2GetField(bmp, selector) BmpV2GetSetField(bmp, selector, 0, 0, false)
-#define BmpV2SetField(bmp, selector, value) BmpV2GetSetField(bmp, selector, 0, value, true)
-
-#define BmpV3GetField(bmp, selector) BmpV3GetSetField(bmp, selector, 0, 0, false)
-#define BmpV3SetField(bmp, selector, value) BmpV3GetSetField(bmp, selector, 0, value, true)
+#include "BitmapAccessor.h"
 
 typedef struct {
   UInt16 encoding;
@@ -185,18 +83,25 @@ Boolean BmpLittleEndian(const BitmapType *bitmapP) {
 #define put2_16(a,p,i) { if (le || leBits) put2l(a, p, i); else put2b(a, p, i); }
 
 UInt32 BmpGetSetCommonField(BitmapType *bmp, BitmapSelector selector, BitmapFlagSelector flagSelector, UInt32 value, Boolean set) {
-  UInt8 *b, v8, version;
+  UInt8 *b, v8, version, depth;
   UInt16 v16;
   Boolean le;
 
   if (bmp) {
     bmp = BmpSkipEmptySlot(bmp);
-    //version = BmpGetVersion(bmp);
-    //le = BmpLittleEndian(bmp);
-    // avoid calling BmpSkipEmptySlot again
     b = (UInt8 *)bmp;
-    version = b[9] & 0x7F;
-    le = b[9] & 0x80;
+    version = b[BitmapFieldVersion] & 0x7F;
+    le = b[BitmapFieldVersion] & 0x80;
+
+    // XXX 3D Star Fighter Pilot creates a in-memory Bitmap,
+    // sets its pixel size to 8 but keeps its version at 0.
+    // the resulting bitmap is not legal, since version 0 bitmaps
+    // do not have a pixel size field, so we fix this here by
+    // pretending its version is 2 instead.
+    depth = b[BitmapFieldPixelSize];
+    if (version == 0 && depth > 1) {
+      version = 2;
+    }
 
     switch (version) {
       case 0:
@@ -435,7 +340,7 @@ UInt32 BmpV3GetSetField(BitmapType *bmp, BitmapV3Selector selector, BitmapFlagSe
     le = BmpLittleEndian(bmp);
 
     if (version == 3) {
-        switch (selector) {
+      switch (selector) {
           case BitmapV3FieldWidth:
           case BitmapV3FieldHeight:
           case BitmapV3FieldRowBytes:
@@ -465,13 +370,6 @@ UInt32 BmpV3GetSetField(BitmapType *bmp, BitmapV3Selector selector, BitmapFlagSe
             }
             break;
           case BitmapV3FieldTransparentValue:
-            if (set) {
-              put4(value, (UInt8 *)bmp, selector);
-            } else {
-              get4(&v32, (UInt8 *)bmp, selector);
-              value = v32;
-            }
-            break;
           case BitmapV3FieldNextBitmapOffset:
             if (set) {
               put4(value, (UInt8 *)bmp, selector);
@@ -529,7 +427,7 @@ char *BmpGetDescr(BitmapType *bitmapP, char *buf, UInt16 size) {
       default: density = '?'; break;
     }
     BmpGetDimensions(bitmapP, &width, &height, NULL);
-    StrNPrintF(buf, size-1, "%08X_%c%c%c%c_%dx%d", (uint8_t *)bitmapP - ram, version, depth, density, transp ? 't' : '.', width, height);
+    StrNPrintF(buf, size-1, "%08X_%c%c%c%c_%dx%d", ptr2addr(ram, bitmapP), version, depth, density, transp ? 't' : '.', width, height);
   } else {
     StrNCopy(buf, "null", size-1);
   }
@@ -584,7 +482,8 @@ BitmapTypeV3 *BmpCreateBitmapV3(const BitmapType *bitmapP, UInt16 density, const
           if (indirectColorTable) {
             colorTableSize = 4; // pointer to color table
             get4(&addr, (UInt8 *)bitmapP, BitmapV3FieldColorTable);
-            bitmapColorTable = addr ? ram + addr : NULL;
+            //bitmapColorTable = addr ? ram + addr : NULL;
+            bitmapColorTable = addr2ptr(ram, addr);
           } else {
             numEntries = BmpV3GetField((BitmapType *)bitmapP, BitmapV3FieldColorTable);
             colorTableSize = sizeof(UInt16) + numEntries * 4;
@@ -888,7 +787,8 @@ BitmapType *BmpCreate3c(Coord width, Coord height, UInt16 rowBytes, UInt16 densi
     if (indirectColorTable) {
       // indirect color table: pointer to color table
       ram = pumpkin_heap_base();
-      index += put4b((UInt8 *)colorTableP - ram, (UInt8 *)bitmapP, index);
+      //index += put4b((UInt8 *)colorTableP - ram, (UInt8 *)bitmapP, index);
+      index += put4b(ptr2addr(ram, colorTableP), (UInt8 *)bitmapP, index);
     } else {
       // direct color table: numEntries followed by entries
       index += put2b(numEntries, (UInt8 *)bitmapP, index);
@@ -1026,7 +926,7 @@ static void BmpSurfaceDestroy(void *data) {
   if (bsurf) {
     if (bsurf->h) MemHandleUnlock(bsurf->h);
     if (bsurf->h) DmReleaseResource(bsurf->h);
-    xfree(bsurf);
+    sys_free(bsurf);
   }
 }
 
@@ -1057,8 +957,8 @@ surface_t *BmpCreateSurfaceBitmap(BitmapType *bitmapP) {
   }
 
   if (encoding >= 0) {
-    if ((bsurf = xcalloc(1, sizeof(bmp_surface_t))) != NULL) {
-      if ((surface = xcalloc(1, sizeof(surface_t))) != NULL) {
+    if ((bsurf = sys_calloc(1, sizeof(bmp_surface_t))) != NULL) {
+      if ((surface = sys_calloc(1, sizeof(surface_t))) != NULL) {
         bsurf->bitmapP = bitmapP;
 
         BmpGetDimensions(bitmapP, &width, &height, NULL);
@@ -1110,7 +1010,7 @@ surface_t *BmpCreateSurfaceBitmap(BitmapType *bitmapP) {
           }
         }
       } else {
-        xfree(bsurf);
+        sys_free(bsurf);
       }
     }
   }
@@ -1145,6 +1045,18 @@ Err BmpDelete(BitmapType *bitmapP) {
   }
 
   return errNone;
+}
+
+void BmpSetDimensions(BitmapType *bitmapP, Coord width, Coord height) {
+  BitmapType *bmp;
+
+  if (bitmapP) {
+    bmp = BmpSkipEmptySlot(bitmapP);
+    BmpSetCommonField(bmp, BitmapFieldWidth, width);
+    BmpSetCommonField(bmp, BitmapFieldHeight, height);
+    // force recalculation of rowBytes
+    BmpSetBitDepth(bmp, BmpGetBitDepth(bmp));
+  }
 }
 
 void BmpGetDimensions(const BitmapType *bitmapP, Coord *widthP, Coord *heightP, UInt16 *rowBytesP) {
@@ -1294,6 +1206,7 @@ Err BmpCompress(BitmapType *bitmapP, BitmapCompressionType compType) {
 
 void *BmpGetBits(BitmapType *bitmapP) {
   UInt32 headerSize, addr;
+  uint8_t *ram = pumpkin_heap_base();
   void *bits = NULL;
   Boolean le;
 
@@ -1317,21 +1230,25 @@ void *BmpGetBits(BitmapType *bitmapP) {
         }
         if (BmpGetCommonFlag(bitmapP, BitmapFlagIndirect)) {
           get4(&addr, (UInt8 *)bitmapP, headerSize);
-          bits = addr ? (uint8_t *)pumpkin_heap_base() + addr : NULL;
+          //bits = addr ? (uint8_t *)pumpkin_heap_base() + addr : NULL;
+          bits = addr2ptr(ram, addr);
         } else {
           bits = (UInt8 *)bitmapP + headerSize;
         }
         break;
       case 3:
         headerSize = BitmapV3HeaderSize;
-        if (BmpGetCommonFlag(bitmapP, BitmapFlagIndirectColorTable)) {
-          headerSize += 4;
-        } else {
-          headerSize += BmpColortableSize(bitmapP);
+        if (BmpGetCommonFlag(bitmapP, BitmapFlagHasColorTable)) {
+          if (BmpGetCommonFlag(bitmapP, BitmapFlagIndirectColorTable)) {
+            headerSize += 4;
+          } else {
+            headerSize += BmpColortableSize(bitmapP);
+          }
         }
         if (BmpGetCommonFlag(bitmapP, BitmapFlagIndirect)) {
           get4(&addr, (UInt8 *)bitmapP, headerSize);
-          bits = addr ? (uint8_t *)pumpkin_heap_base() + addr : NULL;
+          //bits = addr ? (uint8_t *)pumpkin_heap_base() + addr : NULL;
+          bits = addr2ptr(ram, addr);
         } else {
           bits = (UInt8 *)bitmapP + headerSize;
         }
@@ -1344,7 +1261,8 @@ void *BmpGetBits(BitmapType *bitmapP) {
 
 ColorTableType *BmpGetColortable(BitmapType *bitmapP) {
   ColorTableType *colorTable = NULL;
-  UInt32 addr;
+  uint8_t *ram;
+  UInt32 addr, size;
   Boolean le;
 
   if (bitmapP) {
@@ -1362,8 +1280,11 @@ ColorTableType *BmpGetColortable(BitmapType *bitmapP) {
           break;
         case 3:
           if (BmpGetCommonFlag(bitmapP, BitmapFlagIndirectColorTable)) {
+            ram = pumpkin_heap_base();
+            size = pumpkin_heap_size();
             get4(&addr, (UInt8 *)bitmapP, BitmapV3FieldColorTable);
-            colorTable = addr ? (ColorTableType *)((uint8_t *)pumpkin_heap_base() + addr) : NULL;
+            //colorTable = addr && addr < pumpkin_heap_size() ? (ColorTableType *)((uint8_t *)pumpkin_heap_base() + addr) : NULL;
+            colorTable = (addr - RAM_BASE) < size ? (ColorTableType *)addr2ptr(ram, addr) : NULL;
           } else {
             colorTable = (ColorTableType *)((UInt8 *)bitmapP + BitmapV3FieldColorTable);
           }
@@ -1467,11 +1388,11 @@ UInt16 BmpColortableSize(const BitmapType *bitmapP) {
 }
 
 UInt8 BmpGetBitDepth(const BitmapType *bitmapP) {
-  UInt8 version, depth = 0;
+  UInt8 depth = 0;
 
   if (bitmapP) {
-    version = BmpGetVersion((BitmapType *)bitmapP);
-    depth = version == 0 ? 1 : BmpGetCommonField((BitmapType *)bitmapP, BitmapFieldPixelSize);
+    // XXX return the pixel size field regardless of the version
+    depth = BmpGetCommonField((BitmapType *)bitmapP, BitmapFieldPixelSize);
   }
 
   return depth;
@@ -1724,6 +1645,17 @@ UInt8 BmpRGBToIndex(UInt8 red, UInt8 green, UInt8 blue, ColorTableType *colorTab
   dmin = 0xffffffff;
   imin = 0;
   numEntries = CtbGetNumEntries(colorTable);
+
+  // optmized test for black color in the last entry;
+  // PalmOS performs this test, so we replicate it here
+  if (red == 0 && green == 0 && blue == 0) {
+    i = numEntries - 1;
+    CtbGetEntry(colorTable, i, &rgb);
+    if (rgb.r == 0 && rgb.g == 0 && rgb.b == 0) {
+      debug(DEBUG_TRACE, "Bitmap", "BmpRGBToIndex black %d", i);
+      return i;
+    }
+  }
 
   for (i = 0; i < numEntries; i++) {
     CtbGetEntry(colorTable, i, &rgb);
@@ -2020,14 +1952,16 @@ void BmpDrawSurface(BitmapType *bitmapP, Coord sx, Coord sy, Coord w, Coord h, s
             }
             break;
           case 2:
+            colorTable = BmpGetColortable(bitmapP);
+            if (colorTable == NULL) colorTable = WinGetColorTable(0);
             offset = sy * rowBytes + sx / 4;
             for (i = 0; i < h; i++, offset += rowBytes) {
               offsetb = (3 - (sx % 4)) << 1;
               k = 0;
               for (j = 0; j < w; j++) {
                 b = (bits[offset + k] & (3 << offsetb)) >> offsetb;
-                gray = gray2values[b];
-                c = surface_color_rgb(surface->encoding, surface->palette, surface->npalette, gray, gray, gray, 0xff);
+                BmpIndexToRGB(b, &red, &green, &blue, colorTable);
+                c = surface_color_rgb(surface->encoding, surface->palette, surface->npalette, red, green, blue, 0xff);
                 BmpDrawSurfaceSetPixel(x0, y0, i, j, c, dbl, surface);
                 offsetb -= 2;
                 if (offsetb == -2) {
@@ -2162,53 +2096,23 @@ UInt32 BmpConvertFrom1Bit(UInt32 b, UInt8 depth, UInt32 fg, UInt32 bg) {
 0xe6: 0x00,0x00,0x00
 */
 
-UInt32 BmpConvertFrom2Bits(UInt32 b, UInt8 depth, ColorTableType *colorTable, Boolean isDefault) {
-  switch (depth) {
-    case 1: b = b ? 1 : 0; break;
-    case 2: break;
-    case 4: b = b << 2; break;
-    case 8:
-      if (isDefault) {
-        b = gray2[b];
-      } else {
-        b = BmpRGBToIndex(gray2values[b], gray2values[b], gray2values[b], colorTable);
-      }
-      break;
-    case 16:
-      b = rgb565(gray2values[b], gray2values[b], gray2values[b]);
-      break;
-    case 24:
-      b = rgb24(gray2values[b], gray2values[b], gray2values[b]);
-      break;
-    case 32:
-      b = rgba32(gray2values[b], gray2values[b], gray2values[b], 0xff);
-      break;
+UInt32 BmpConvertFrom2Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault) {
+  RGBColorType rgb;
+
+  if (depth == 2 && isSrcDefault && isDstDefault) {
+    return b;
   }
 
-  return b;
-}
+  CtbGetEntry(srcColorTable, b, &rgb);
 
-UInt32 BmpConvertFrom4Bits(UInt32 b, UInt8 depth, ColorTableType *colorTable, Boolean isDefault) {
-  switch (depth) {
-    case 1: b = b ? 1 : 0; break;
-    case 2: b = b >> 2; break;
-    case 4: break;
-    case 8:
-      if (isDefault) {
-        b = gray4[b];
-      } else {
-        b = BmpRGBToIndex(gray4values[b], gray4values[b], gray4values[b], colorTable);
-      }
-      break;
-    case 16:
-      b = rgb565(gray4values[b], gray4values[b], gray4values[b]);
-      break;
-    case 24:
-      b = rgb24(gray4values[b], gray4values[b], gray4values[b]);
-      break;
-    case 32:
-      b = rgba32(gray4values[b], gray4values[b], gray4values[b], 0xff);
-      break;
+  switch (depth) { 
+    case  1: b = rgbToGray1(rgb.r, rgb.g, rgb.b); break;
+    case  2: b = rgbToGray2(rgb.r, rgb.g, rgb.b); break;
+    case  4: b = rgbToGray4(rgb.r, rgb.g, rgb.b); break;
+    case  8: b = BmpRGBToIndex(rgb.r, rgb.g, rgb.b, dstColorTable); break;
+    case 16: b = rgb565(rgb.r, rgb.g, rgb.b); break;
+    case 24: b = rgb24(rgb.r, rgb.g, rgb.b); break;
+    case 32: b = rgba32(rgb.r, rgb.g, rgb.b, 0xff); break;
   }
 
   return b;
@@ -2226,6 +2130,28 @@ static UInt8 rgbToGray2(UInt16 r, UInt16 g, UInt16 b) {
 static UInt8 rgbToGray4(UInt16 r, UInt16 g, UInt16 b) {
   UInt16 c = (r + g + b) / 3;
   return 15 - (c >> 4);
+}
+
+UInt32 BmpConvertFrom4Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault) {
+  RGBColorType rgb;
+
+  if (depth == 4 && isSrcDefault && isDstDefault) {
+    return b;
+  }
+
+  CtbGetEntry(srcColorTable, b, &rgb);
+
+  switch (depth) {
+    case  1: b = rgbToGray1(rgb.r, rgb.g, rgb.b); break;
+    case  2: b = rgbToGray2(rgb.r, rgb.g, rgb.b); break;
+    case  4: b = rgbToGray4(rgb.r, rgb.g, rgb.b); break;
+    case  8: b = BmpRGBToIndex(rgb.r, rgb.g, rgb.b, dstColorTable); break;
+    case 16: b = rgb565(rgb.r, rgb.g, rgb.b); break;
+    case 24: b = rgb24(rgb.r, rgb.g, rgb.b); break;
+    case 32: b = rgba32(rgb.r, rgb.g, rgb.b, 0xff); break;
+  }
+
+  return b;
 }
 
 UInt32 BmpConvertFrom8Bits(UInt32 b, ColorTableType *srcColorTable, Boolean isSrcDefault, UInt8 depth, ColorTableType *dstColorTable, Boolean isDstDefault) {
@@ -2350,7 +2276,6 @@ static void BmpCopyBit1(UInt8 b, Boolean transp, BitmapType *dst, Coord dx, Coor
       break;
     case winSwap:         // Swap the backColor and foreColor destination colors if the source is a pattern (the type of pattern is disregarded).
                           // If the source is a bitmap, then the bitmap is transferred using winPaint mode instead.
-      b = bits[offset] & mask ? 1 : 0;
       bg = WinGetBackColor() ? 1 : 0;
       fg = WinGetForeColor()? 1 : 0;
       if (b == bg) {
@@ -2426,7 +2351,6 @@ static void BmpCopyBit2(UInt8 b, Boolean transp, BitmapType *dst, Coord dx, Coor
       break;
     case winSwap:         // Swap the backColor and foreColor destination colors if the source is a pattern (the type of pattern is disregarded).
                           // If the source is a bitmap, then the bitmap is transferred using winPaint mode instead.
-      b = (bits[offset] & mask) >> shift;
       bg = WinGetBackColor();
       fg = WinGetForeColor();
       if (b == bg) b = fg;
@@ -2514,7 +2438,6 @@ static void BmpCopyBit4(UInt8 b, Boolean transp, BitmapType *dst, Coord dx, Coor
       break;
     case winSwap:         // Swap the backColor and foreColor destination colors if the source is a pattern (the type of pattern is disregarded).
                           // If the source is a bitmap, then the bitmap is transferred using winPaint mode instead.
-      b = (bits[offset] & mask) >> shift;
       bg = WinGetBackColor();
       fg = WinGetForeColor();
       if (b == bg) b = fg;
@@ -2552,9 +2475,9 @@ static void BmpCopyBit4(UInt8 b, Boolean transp, BitmapType *dst, Coord dx, Coor
   }
 
 static void BmpCopyBit8(UInt8 b, Boolean transp, BitmapType *dst, ColorTableType *colorTable, Coord dx, Coord dy, WinDrawOperation mode, Boolean dbl, Boolean text) {
-  UInt8 *bits, old, r1, g1, b1, r2, g2, b2, fg, bg;
+  UInt8 *bits, old, r1, g1, b1, fg, bg;
   UInt32 offset, dataSize;
-  UInt16 rgb, c1, c2, c3, c4;
+  UInt16 c1, c2, c3, c4;
   UInt16 rowBytes = 0;
 
   BmpGetDimensions(dst, NULL, NULL, &rowBytes);
@@ -2583,12 +2506,7 @@ static void BmpCopyBit8(UInt8 b, Boolean transp, BitmapType *dst, ColorTableType
       break;
     case winInvert:       // bitwise XOR the color-matched source pixel onto the destination (this mode does not honor the transparent color in any way)
       old = bits[offset];
-      BmpIndexToRGB(old, &r1, &g1, &b1, colorTable);
-      BmpIndexToRGB(b, &r2, &g2, &b2, colorTable);
-      r1 ^= r2;
-      g1 ^= g2;
-      b1 ^= b2;
-      b = BmpRGBToIndex(r1, g1, b1, colorTable);
+      b ^= old;
       BmpSetBit8(offset, dataSize, b, dbl);
       break;
     case winOverlay:      // write color-matched source pixel to the destination if the source pixel is not transparent. Transparent pixels are skipped.
@@ -2597,21 +2515,14 @@ static void BmpCopyBit8(UInt8 b, Boolean transp, BitmapType *dst, ColorTableType
       }
       break;
     case winPaintInverse: // invert the source pixel color and then proceed as with winPaint
-      if (!transp) {
-        BmpIndexToRGB(b, &r1, &g1, &b1, colorTable);
-        r1 ^= 0xff;
-        g1 ^= 0xff;
-        b1 ^= 0xff;
-        b = BmpRGBToIndex(r1, g1, b1, colorTable);
-        BmpSetBit8(offset, dataSize, b, dbl);
-      }
+      b ^= 0xff;
+      BmpSetBit8(offset, dataSize, b, dbl);
       break;
     case winSwap:         // Swap the backColor and foreColor destination colors if the source is a pattern (the type of pattern is disregarded).
                           // If the source is a bitmap, then the bitmap is transferred using winPaint mode instead.
       if (text) {
         BmpSetBit8(offset, dataSize, b, dbl);
       } else {
-        b = bits[offset];
         bg = WinGetBackColor();
         fg = WinGetForeColor();
         if (b == bg) b = fg;
@@ -2621,23 +2532,22 @@ static void BmpCopyBit8(UInt8 b, Boolean transp, BitmapType *dst, ColorTableType
       break;
     case winInvertPixels: // special mode for inverting buttons on color screens
       old = bits[offset];
-      BmpIndexToRGB(old, &r1, &g1, &b1, colorTable);
       WinGetInvertColors(&c1, &c2, &c3, &c4);
       if (c1 == c3 && c2 == c4) {
+        BmpIndexToRGB(old, &r1, &g1, &b1, colorTable);
         r1 ^= 0xff;
         g1 ^= 0xff;
         b1 ^= 0xff;
         b = BmpRGBToIndex(r1, g1, b1, colorTable);
         BmpSetBit8(offset, dataSize, b, dbl);
       } else {
-        rgb = rgb565(r1, g1, b1);
-        if (rgb == c1) {
+        if (old == c1) {
           BmpSetBit8(offset, dataSize, c3, dbl);
-        } else if (rgb == c2) {
+        } else if (old == c2) {
           BmpSetBit8(offset, dataSize, c4, dbl);
-        } else if (rgb == c3) {
+        } else if (old == c3) {
           BmpSetBit8(offset, dataSize, c1, dbl);
-        } else if (rgb == c4) {
+        } else if (old == c4) {
           BmpSetBit8(offset, dataSize, c2, dbl);
         }
       }
@@ -2698,9 +2608,7 @@ static void BmpCopyBit16(UInt16 b, Boolean transp, BitmapType *dst, Coord dx, Co
       }
       break;
     case winPaintInverse: // invert the source pixel color and then proceed as with winPaint
-      if (!transp) {
-        BmpSetBit16(offset, dataSize, b ^ 0xffff, dbl);
-      }
+      BmpSetBit16(offset, dataSize, b ^ 0xffff, dbl);
       break;
     case winSwap:         // Swap the backColor and foreColor destination colors if the source is a pattern (the type of pattern is disregarded).
                           // If the source is a bitmap, then the bitmap is transferred using winPaint mode instead.
@@ -2984,7 +2892,7 @@ void BmpCopyBit(BitmapType *src, Coord sx, Coord sy, BitmapType *dst, Coord dx, 
     srcDepth = BmpGetBitDepth(src);
     srcColorTable = BmpGetColortable(src);
     if (srcColorTable == NULL) {
-      if (dstDepth == 8) {
+      if (srcDepth == dstDepth) {
         srcColorTable = dstColorTable;
         isSrcDefault = isDstDefault;
       } else {
@@ -3009,12 +2917,22 @@ void BmpCopyBit(BitmapType *src, Coord sx, Coord sy, BitmapType *dst, Coord dx, 
       case 2:
         srcPixel = bits[sy * srcRowBytes + (sx >> 2)];
         srcPixel = (srcPixel >> ((3 - (sx & 0x03)) << 1)) & 0x03;
-        dstPixel = (dstDepth == 2) ? srcPixel : BmpConvertFrom2Bits(srcPixel, dstDepth, dstColorTable, isDstDefault);
+        //dstPixel = (dstDepth == 2) ? srcPixel : BmpConvertFrom2Bits(srcPixel, dstDepth, dstColorTable, isDstDefault);
+        if (dstDepth == 2 && srcColorTable == dstColorTable) {
+          dstPixel = srcPixel; 
+        } else {
+          dstPixel = BmpConvertFrom2Bits(srcPixel, srcColorTable, isSrcDefault, dstDepth, dstColorTable, isDstDefault);
+        }
         break;
       case 4:
         srcPixel = bits[sy * srcRowBytes + (sx >> 1)];
         srcPixel = !(sx & 0x01) ? srcPixel >> 4 : srcPixel & 0x0F;
-        dstPixel = (dstDepth == 4) ? srcPixel : BmpConvertFrom4Bits(srcPixel, dstDepth, dstColorTable, isDstDefault);
+        //dstPixel = (dstDepth == 4) ? srcPixel : BmpConvertFrom4Bits(srcPixel, srcColorTable, isSrcDefault, dstDepth, dstColorTable, isDstDefault);
+        if (dstDepth == 4 && srcColorTable == dstColorTable) {
+          dstPixel = srcPixel;
+        } else {
+          dstPixel = BmpConvertFrom4Bits(srcPixel, srcColorTable, isSrcDefault, dstDepth, dstColorTable, isDstDefault);
+        }
         break;
       case 8:
         srcPixel = bits[sy * srcRowBytes + sx];
@@ -3099,7 +3017,7 @@ void BmpCopyBit(BitmapType *src, Coord sx, Coord sy, BitmapType *dst, Coord dx, 
     if (srcDepth != 32) {
       if (srcTransp) {
         srcTransp = (srcPixel == srcTransparentValue);
-      } else if (mode == winMask || mode == winOverlay) {
+      } else if (mode == winMask || mode == winOverlay || mode == winErase) {
         // source bitmap is not transparent but mode is winMask or winOverlay
         // use the transparent color anyway
         srcTransp = (srcPixel == srcTransparentValue);

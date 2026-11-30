@@ -28,32 +28,30 @@ static Boolean MemSetOrMoveDisplay(uint32_t dstP, uint32_t sP, uint32_t numBytes
   Boolean moved = false;
 
   if (dstP >= start && dstP < end) {
-    if (emupalmos_fast_screen_write()) {
-      wh = WinGetDisplayWindow();
-      bmp = WinGetBitmap(wh);
-      depth = BmpGetBitDepth(bmp);
+    wh = WinGetDisplayWindow();
+    bmp = WinGetBitmap(wh);
+    depth = BmpGetBitDepth(bmp);
 
-      if (depth == 8 || depth == 16) {
-        if (sP) {
-          *err = MemMove(emupalmos_trap_in(dstP, sysTrapMemMove, 0), emupalmos_trap_in(sP, sysTrapMemMove, 1), numBytes);
-        } else {
-          *err = MemSet(emupalmos_trap_in(dstP, sysTrapMemSet, 0), numBytes, value);
-        }
-
-        BmpGetDimensions(bmp, &width, &height, NULL);
-        pixelSize = depth / 8;
-        numPixels = numBytes / pixelSize;
-        offset = (dstP - start) / pixelSize;
-        x1 = offset % width;
-        y1 = offset / width;
-        x2 = (offset + numPixels - 1) % width;
-        y2 = (offset + numPixels - 1) / width;
-        debug(DEBUG_TRACE, "EmuPalmOS", "MemSetOrMove screen x1=%d y1=%d x2=%d y2=%d", x1, y1, x2, y2);
-        pumpkin_dirty_region_mode(dirtyRegionBegin);
-        pumpkin_screen_dirty(wh, x1, y1, x2, y2);
-        pumpkin_dirty_region_mode(dirtyRegionEnd);
-        moved = true;
+    if (depth == 8 || depth == 16) {
+      if (sP) {
+        *err = MemMove(emupalmos_trap_in(dstP, sysTrapMemMove, 0), emupalmos_trap_in(sP, sysTrapMemMove, 1), numBytes);
+      } else {
+        *err = MemSet(emupalmos_trap_in(dstP, sysTrapMemSet, 0), numBytes, value);
       }
+
+      BmpGetDimensions(bmp, &width, &height, NULL);
+      pixelSize = depth / 8;
+      numPixels = numBytes / pixelSize;
+      offset = (dstP - start) / pixelSize;
+      x1 = offset % width;
+      y1 = offset / width;
+      x2 = (offset + numPixels - 1) % width;
+      y2 = (offset + numPixels - 1) / width;
+      debug(DEBUG_TRACE, "EmuPalmOS", "MemSetOrMove screen x1=%d y1=%d x2=%d y2=%d", x1, y1, x2, y2);
+      pumpkin_dirty_region_mode(dirtyRegionBegin);
+      pumpkin_screen_dirty(wh, x1, y1, x2, y2);
+      pumpkin_dirty_region_mode(dirtyRegionEnd);
+      moved = true;
     }
   }
 
@@ -109,7 +107,7 @@ void palmos_MemSysTrap(uint32_t sp, uint16_t idx, uint32_t trap) {
           (sP+numBytes-1 >= start && sP+numBytes-1 < end) ||
           (sP < start && sP+numBytes >= end)) {
 
-        debug(DEBUG_TRACE, "EmuPalmOS", "MemMove(0x%08X, 0x%08X, %d) inside screen", dstP, sP, numBytes);
+        debug(DEBUG_TRACE, "EmuPalmOS", "MemMove(0x%08X, 0x%08X, %d) inside screen (0x%08X -> 0x%08X)", dstP, sP, numBytes, start, end);
         if (!MemSetOrMoveDisplay(dstP, sP, numBytes, 0, start, end, &err)) {
           for (uint32_t i = 0; i < numBytes && !emupalmos_finished(); i++) {
             uint8_t value = m68k_read_memory_8(sP+i);
@@ -117,7 +115,7 @@ void palmos_MemSysTrap(uint32_t sp, uint16_t idx, uint32_t trap) {
           }
         }
       } else {
-        if (emupalmos_check_address(dstP, numBytes, 0) && emupalmos_check_address_ex(sP, numBytes, 1, 1)) {
+        if (emupalmos_check_address(dstP, numBytes, 0) && emupalmos_check_address_ex(NULL, sP, numBytes, 1, 1)) {
           err = MemMove(emupalmos_trap_in(dstP, trap, 0), emupalmos_trap_in(sP, trap, 1), numBytes);
         } else {
           err = dmErrInvalidParam;
