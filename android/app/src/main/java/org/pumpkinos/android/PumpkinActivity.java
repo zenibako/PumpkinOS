@@ -10,6 +10,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Locale;
 
 import org.libsdl.app.SDLActivity;
 
@@ -47,7 +48,18 @@ public class PumpkinActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
-        return new String[] { rootDir().getAbsolutePath() };
+        return new String[] { rootDir().getAbsolutePath(), hostLang() };
+    }
+
+    // the phone's locale as a POSIX LANG value, e.g. "en_US.UTF-8"
+    private static String hostLang() {
+        Locale l = Locale.getDefault();
+        String lang = l.getLanguage();
+        if (lang.isEmpty()) {
+            return "";
+        }
+        String country = l.getCountry();
+        return lang + (country.isEmpty() ? "" : "_" + country) + ".UTF-8";
     }
 
     private File rootDir() {

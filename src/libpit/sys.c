@@ -2106,6 +2106,26 @@ uint64_t sys_time(void) {
 #endif
 }
 
+// Host time zone, as minutes east of UTC without daylight saving, and the
+// daylight saving adjustment in effect now (also in minutes).
+int sys_timezone(int *zone, int *dst) {
+#if defined(WINDOWS) || defined(KERNEL)
+  return -1;
+#else
+  struct tm tm;
+  time_t t;
+
+  t = time(NULL);
+  if (localtime_r(&t, &tm) == NULL) {
+    return -1;
+  }
+  // tm_gmtoff already includes daylight saving
+  *dst = tm.tm_isdst > 0 ? 60 : 0;
+  *zone = (int)(tm.tm_gmtoff / 60) - *dst;
+  return 0;
+#endif
+}
+
 #ifndef WINDOWS
 #if _POSIX_TIMERS > 0 || defined(DARWIN)
 static int64_t gettime(int type) {

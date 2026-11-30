@@ -24,6 +24,10 @@ pit.mount("./vfs/", "/")
 pumpkin = pit.loadlib("libos")
 pumpkin.init()
 
+-- E Ink: render in 16 levels of grey (4 bits), the levels the Kompakt's
+-- panel shows. Use 1 for pure black and white, or 16 for full colour.
+greydepth = 4
+
 -- Phone mode: one Palm app at a time on a 320x320 high density screen,
 -- with the dynamic input area (Graffiti and buttons) below it, like a
 -- Palm T|X. The 320x544 screen is scaled to fill the phone's display.
@@ -34,5 +38,7 @@ pumpkin.start {
   fullscreen = true,
   fullrefresh = fullrefresh,
   depth    = 16,
-  hdepth   = lib.hdepth
+  -- a host depth below 16 turns on PumpkinOS's mono mode with that many
+  -- bits of grey per pixel
+  hdepth   = (greydepth < 16) and greydepth or lib.hdepth
 }

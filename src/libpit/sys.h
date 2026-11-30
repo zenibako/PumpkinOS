@@ -137,6 +137,8 @@ int sys_gmtime(const uint64_t *t, sys_tm_t *tm);
 
 int sys_timeofday(sys_timeval_t *tv);
 
+int sys_timezone(int *zone, int *dst);
+
 char *sys_getenv(char *name);
 
 int sys_country(char *country, int len);
