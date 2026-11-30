@@ -69,7 +69,10 @@ ERROR=make_error
 ERROR_MSG=Set SDL2 to an SDL2 source tree built for Android (build_android.sh does this)
 endif
 BASE_MODULES=pilrc prcbuild libpit lua libpumpkin libos BOOT Launcher Preferences
-EXTRA_MODULES=liblsdl2 android
+ifneq ($(UNICORN),)
+UNICORN_MODULE=UnicornArm
+endif
+EXTRA_MODULES=$(UNICORN_MODULE) liblsdl2 android
 
 else ifeq ($(OSNAME),Emscripten)
 

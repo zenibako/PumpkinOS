@@ -48,6 +48,12 @@ UNICORN_LIB=$(UNICORN)/build/libunicorn.a
 endif
 endif
 
+ifeq ($(OSNAME),Android)
+# built by build_android.sh with the NDK (ARM only, static)
+UNICORN_INC=-I$(UNICORN)/include
+UNICORN_LIB=$(UNICORN)/build/libunicorn.a
+endif
+
 ifeq ($(OSNAME),Haiku)
 ifeq ($(UNICORN),)
 $(error Missing UNICORN parameter (UNICORN must point to your Unicorn root directory))

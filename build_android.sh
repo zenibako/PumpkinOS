@@ -13,6 +13,9 @@
 #   ANDROID_NDK_HOME  NDK (default: newest one under $ANDROID_HOME/ndk)
 #   JAVA_HOME         JDK (default: the one bundled with Android Studio, if found)
 #   SDL2_VERSION      SDL2 release to build against (default: 2.32.10)
+#   UNICORN_VERSION   Unicorn release for the fast ARM emulator (default: 2.1.4)
+#   NO_UNICORN        set to 1 to leave Unicorn out (ARM apps then use the
+#                     slower built-in emulator)
 #
 # The PumpkinOS objects are cross-compiled into the same source tree as a
 # desktop build, so switching between this and build_mac.sh cleans first.
@@ -25,6 +28,9 @@ ABI=arm64-v8a
 API=26
 DEPS="$ROOT/deps"
 SDL2="$DEPS/SDL2-$SDL2_VERSION"
+UNICORN_VERSION=${UNICORN_VERSION:-2.1.4}
+UNICORN_SRC="$DEPS/unicorn-$UNICORN_VERSION"
+UNICORN_BUILD="$UNICORN_SRC/build-android-$ABI"
 APP="$ROOT/android/app/src/main"
 MARK="$ROOT/bin/.platform"
 
@@ -86,6 +92,31 @@ if [ ! -f "$SDL2/libs/$ABI/libSDL2.so" ]; then
   "$ANDROID_NDK_HOME/ndk-build" -C "$SDL2" -j4 \
     NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk \
     APP_ABI=$ABI APP_PLATFORM=android-$API APP_STL=c++_static
+fi
+
+# ---- Unicorn (ARM emulator for Palm OS 5 ARM code) ----------------------
+
+if [ "$NO_UNICORN" != "1" ]; then
+  if [ ! -d "$UNICORN_SRC" ]; then
+    echo "Downloading Unicorn $UNICORN_VERSION"
+    curl -fL -o "$DEPS/unicorn-$UNICORN_VERSION.tar.gz" \
+      "https://github.com/unicorn-engine/unicorn/archive/refs/tags/$UNICORN_VERSION.tar.gz"
+    tar -xzf "$DEPS/unicorn-$UNICORN_VERSION.tar.gz" -C "$DEPS"
+  fi
+  if [ ! -f "$UNICORN_BUILD/libunicorn.a" ]; then
+    CMAKE=$(command -v cmake || ls -d "$ANDROID_HOME"/cmake/*/bin/cmake 2>/dev/null | sort -V | tail -1)
+    [ -x "$CMAKE" ] || die "cmake not found: install it (brew install cmake, or the SDK Manager's CMake), or set NO_UNICORN=1"
+    echo "Building Unicorn $UNICORN_VERSION (ARM only) for $ABI"
+    "$CMAKE" -S "$UNICORN_SRC" -B "$UNICORN_BUILD" -G "Unix Makefiles" \
+      -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+      -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API \
+      -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=arm \
+      -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF
+    "$CMAKE" --build "$UNICORN_BUILD" -j4
+  fi
+  # the UnicornArm Makefile expects $UNICORN/include and $UNICORN/build
+  ln -sfn "$UNICORN_BUILD" "$UNICORN_SRC/build"
+  MAKEVARS="$MAKEVARS UNICORN=$UNICORN_SRC"
 fi
 
 # ---- PumpkinOS -----------------------------------------------------------
