@@ -3142,6 +3142,12 @@ static int pumpkin_changed_display(pumpkin_task_t *task, task_screen_t *screen, 
     surface_destroy(screen->surface);
     screen->surface = surface;
 
+    if (screen->msurface) {
+      // mono mode dithers into this one, it must match the new size
+      surface_destroy(screen->msurface);
+      screen->msurface = surface_create(width, height, pumpkin_module.encoding);
+    }
+
     screen->x0 = 0;
     screen->y0 = 0;
     screen->x1 = width - 1;
