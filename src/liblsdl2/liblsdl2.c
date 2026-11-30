@@ -812,7 +812,12 @@ static int libsdl_video_setup(libsdl_window_t *window) {
   }
 #else
   if (window->fullscreen) {
+#if defined(ANDROID)
+    // E Ink: keep pixel edges hard instead of blurring them into greys
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+#else
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+#endif
     SDL_RenderSetLogicalSize(window->renderer, w, h);
   } else {
     debug(DEBUG_INFO, "SDL", "set window border");
