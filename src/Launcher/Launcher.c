@@ -3229,7 +3229,7 @@ static void removeWidgets(launcher_data_t *data) {
   }
 }
 
-#if defined(ANDROID) || defined(EMSCRIPTEN) || defined(KERNEL)
+#if defined(EMSCRIPTEN) || defined(KERNEL)
 UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
 #else
 UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)

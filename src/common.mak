@@ -161,6 +161,9 @@ LUAPLAT=linux
 OS=Android
 OSDEFS=$(ARM_ARCH) --gcc-toolchain=$(NDK) --sysroot=$(NDK)/sysroot -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -DANDROID -DSOEXT=\"$(SOEXT)\"
 CC=$(NDK)/bin/clang
+AR=$(NDK)/bin/llvm-ar
+NM=$(NDK)/bin/llvm-nm -j -u
+SHARED=-shared $(OSLDEFS) -Wl,-soname,$(notdir $@)
 
 else ifeq ($(OSNAME),Emscripten)
 EMSC=$(SRC)/emscripten
