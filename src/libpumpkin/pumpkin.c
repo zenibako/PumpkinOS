@@ -924,7 +924,6 @@ static void drop_copy(char *file, int level) {
 }
 
 static void drop_deploy(char *file, void *data) {
-  client_request_t creq;
   sys_stat_t st;
   char name[256];
 
@@ -937,10 +936,9 @@ static void drop_deploy(char *file, void *data) {
         if (drop_get_name(file, name, sizeof(name)-1, 1, &VFS_INSTALL[1]) == 0) {
           debug(DEBUG_INFO, PUMPKINOS, "writing \"%s\"", name);
           if (copy_file(file, name) == 0) {
-            debug(DEBUG_TRACE, PUMPKINOS, "send MSG_DEPLOY");
-            sys_memset(&creq, 0, sizeof(client_request_t));
-            creq.type = MSG_DEPLOY;
-            thread_client_write(pumpkin_get_spawner(), (uint8_t *)&creq, sizeof(client_request_t));
+            // a message to the spawner with several windows, a notification
+            // to the Launcher in single app mode
+            pumpkin_send_deploy();
           } else {
             debug(DEBUG_ERROR, PUMPKINOS, "deploy \"%s\" failed", file);
           }
@@ -6408,7 +6406,11 @@ Err SysNotifyBroadcast(SysNotifyParamType *notify) {
 
   if (mutex_lock(mutex) == 0) {
     for (i = 0, n = 0; i < pumpkin_module.num_notif; i++) {
-      if (pumpkin_module.notif[i].notifyType == notify->notifyType && pumpkin_module.notif[i].appCreator != pumpkin_get_app_creator()) {
+      // an app does not notify itself, but a system broadcast reaches every
+      // registered app: in single app mode the current app is the Launcher,
+      // which must get the 'sync' sent for a received file to install it
+      if (pumpkin_module.notif[i].notifyType == notify->notifyType &&
+          (pumpkin_module.notif[i].appCreator != pumpkin_get_app_creator() || notify->broadcaster == sysNotifyBroadcasterCode)) {
         pumpkin_id2s(pumpkin_module.notif[i].appCreator, screator);
 
         if (pumpkin_module.notif[i].ptr) {
