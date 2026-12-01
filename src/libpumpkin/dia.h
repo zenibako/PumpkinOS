@@ -5,7 +5,7 @@
 
 typedef struct dia_t dia_t;
 
-dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl);
+dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl, int trim);
 void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds);
 void dia_refresh(dia_t *dia);
 int dia_update(dia_t *dia);

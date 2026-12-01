@@ -21,7 +21,7 @@ typedef struct {
   int pe;
   script_ref_t obj;
   int width, height, density, hdepth, depth, abgr, mono, xfactor, yfactor, rotate;
-  int software, fullscreen, fullrefresh, dia, diafolded, taskbar, mode, osversion;
+  int software, fullscreen, fullrefresh, dia, diafolded, diatrim, taskbar, mode, osversion;
   char launcher[MAX_STR];
   char driver[MAX_STR];
   window_provider_t *wp;
@@ -203,7 +203,7 @@ static int libos_action(void *arg) {
 
   if (data->wp) {
     encoding = data->hdepth == 16 ? ENC_RGB565 : ENC_RGBA;
-    height = data->dia ? ((data->height - BUTTONS_HEIGHT) * 2) / 3 : data->height;
+    height = data->dia ? ((data->height - (BUTTONS_HEIGHT - data->diatrim)) * 2) / 3 : data->height;
     debug(DEBUG_INFO, PUMPKINOS, "creating %dx%d window, encoding %d", data->width, data->height, encoding);
 
     if ((data->w = data->wp->create(encoding, &data->width, &data->height, data->xfactor, data->yfactor, data->rotate,
@@ -232,6 +232,7 @@ static int libos_action(void *arg) {
   pumpkin_set_secure(data->secure);
   pumpkin_set_mono(data->mono);
   pumpkin_set_abgr(data->abgr);
+  pumpkin_set_dia_trim(data->diatrim);
   pumpkin_set_mode(data->mode, data->dia, data->hdepth);
   if (data->dia) {
     pumpkin_dia_init_state(data->diafolded);
@@ -264,7 +265,7 @@ static int libos_action(void *arg) {
 
 typedef enum {
   PARAM_WIDTH = 1, PARAM_HEIGHT, PARAM_DENSITY, PARAM_HDEPTH, PARAM_DEPTH, PARAM_ABGR, PARAM_XFACTOR, PARAM_YFACTOR, PARAM_ROTATE,
-  PARAM_FULLSCREEN, PARAM_DIA, PARAM_DIAFOLDED, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
+  PARAM_FULLSCREEN, PARAM_DIA, PARAM_DIAFOLDED, PARAM_DIATRIM, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
   PARAM_DRIVER, PARAM_LAUNCHER, PARAM_OSVERSION, PARAM_DEVICEID, PARAM_COMPANYID, PARAM_HOTSYNCID, PARAM_LOGTRAP, PARAM_LOGSCR,
   PARAM_IMMEDIATE, PARAM_OPENGL, PARAM_HACKS
 } param_id_t;
@@ -288,6 +289,7 @@ static param_t params[] = {
   { PARAM_FULLSCREEN,   SCRIPT_ARG_BOOLEAN, "fullscreen"   },
   { PARAM_DIA,          SCRIPT_ARG_BOOLEAN, "dia"          },
   { PARAM_DIAFOLDED,    SCRIPT_ARG_BOOLEAN, "dia_folded"   },
+  { PARAM_DIATRIM,      SCRIPT_ARG_INTEGER, "dia_trim"     },
   { PARAM_TASKBAR,      SCRIPT_ARG_BOOLEAN, "taskbar"      },
   { PARAM_MODE,         SCRIPT_ARG_INTEGER, "mode"         },
   { PARAM_SOFTWARE,     SCRIPT_ARG_BOOLEAN, "software"     },
@@ -358,6 +360,7 @@ static int libos_start(int pe) {
             case PARAM_FULLSCREEN:   data->fullscreen    = v.value.i; break;
             case PARAM_DIA:          data->dia           = v.value.i; break;
             case PARAM_DIAFOLDED:    data->diafolded     = v.value.i; break;
+            case PARAM_DIATRIM:      data->diatrim       = v.value.i; break;
             case PARAM_TASKBAR:      data->taskbar       = v.value.i; break;
             case PARAM_MODE:         data->mode          = v.value.i; break;
             case PARAM_SOFTWARE:     data->software      = v.value.i; break;
@@ -397,7 +400,10 @@ static int libos_start(int pe) {
         data->width = data->density == kDensityDouble ?  APP_SCREEN_WIDTH : APP_SCREEN_WIDTH / 2;
       }
       if (data->dia || data->height == 0) {
-        data->height = data->dia ? (data->width * 3 ) / 2 + BUTTONS_HEIGHT : data->width;
+        // dia_trim takes that many blank rows out of the button row, for an
+        // exact scale on the host screen (e.g. 532 = 800 / 1.5 on Android)
+        if (data->diatrim < 0 || data->diatrim > BUTTONS_HEIGHT / 2 || (data->diatrim & 1)) data->diatrim = 0;
+        data->height = data->dia ? (data->width * 3 ) / 2 + BUTTONS_HEIGHT - data->diatrim : data->width;
       }
     }
 

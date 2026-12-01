@@ -49,6 +49,7 @@ struct dia_t {
   int taskbar_height;
   int button_width;
   int button_height;
+  int trim;
   int icon_width;
   int graffiti_alpha;
   uint64_t graffiti_t0;
@@ -186,7 +187,7 @@ static void dia_invert_key(dia_t *dia, int i) {
   update_area(dia, &rect, dia->height - dia->graffiti_height);
 }
 
-dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl) {
+dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl, int trim) {
   dia_t *dia = NULL;
   RGBColorType fg, bg;
 
@@ -215,6 +216,13 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
       dia->button_width = 22;
       dia->icon_width = 14;  // 11*14 + 1 = 155
     }
+
+    // trim: rows taken out of the button row (the blank rows above and below
+    // the dock), so the whole screen scales exactly on the host display
+    dia->trim = trim;
+    dia->height -= trim;
+    dia->graffiti_height -= trim;
+    dia->button_height -= trim;
 
     dia_color(&fg, &bg);
     dia->surface = surface_create(dia->width, dia->graffiti_height, encoding);
@@ -254,6 +262,7 @@ static void dia_draw_bmp(UInt16 resID, Coord x, Coord y) {
 }
 
 void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
+  RectangleType clip;
   WinHandle old;
   UInt16 prev;
   Err err;
@@ -277,7 +286,19 @@ void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
   if (dia->wh == NULL) {
     if ((dia->wh = WinCreateOffscreenWindow(dia->width, dia->graffiti_height, nativeFormat, &err)) != NULL) {
       old = WinSetDrawWindow(dia->wh);
-      dia_draw_bmp(32501, 0, dia->alpha_height);
+      if (dia->trim) {
+        // toolbar row as is, then the dock trim/2 rows higher: this drops
+        // blank rows between the toolbar and the dock and below the dock
+        RctSetRectangle(&clip, 0, 0, dia->width, dia->alpha_height + dia->taskbar_height - dia->button_height);
+        WinSetClip(&clip);
+        dia_draw_bmp(32501, 0, dia->alpha_height);
+        RctSetRectangle(&clip, 0, dia->alpha_height + dia->taskbar_height - dia->button_height, dia->width, dia->button_height);
+        WinSetClip(&clip);
+        dia_draw_bmp(32501, 0, dia->alpha_height - dia->trim / 2);
+        WinResetClip();
+      } else {
+        dia_draw_bmp(32501, 0, dia->alpha_height);
+      }
       WinSetDrawWindow(old);
     }
   }

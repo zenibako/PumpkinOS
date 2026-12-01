@@ -281,6 +281,7 @@ int pumpkin_dia_enabled(void);
 int pumpkin_dia_set_trigger(int trigger);
 int pumpkin_dia_get_trigger(void);
 int pumpkin_dia_set_state(int state);
+void pumpkin_set_dia_trim(int trim);
 int pumpkin_dia_user_set_state(int state);
 void pumpkin_dia_init_state(int folded);
 int pumpkin_dia_get_state(void);

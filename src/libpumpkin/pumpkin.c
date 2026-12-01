@@ -251,6 +251,7 @@ typedef struct {
   int encoding, abgr;
   int width, height, full_height;
   int density, depth, hdepth, mono;
+  int dia_trim;
   int fullrefresh;
   int osversion;
   int locked;
@@ -1170,6 +1171,11 @@ char *pumpkin_get_string_option(char *name) {
   return r;
 }
 
+// Rows taken out of the input area's button row (see dia_init).
+void pumpkin_set_dia_trim(int trim) {
+  pumpkin_module.dia_trim = trim;
+}
+
 void pumpkin_set_mode(int mode, int dia, int depth) {
   LocalID dbID;
   DmOpenRef dbRef;
@@ -1187,7 +1193,7 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
   }
 
   if (dia) {
-    pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble);
+    pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble, pumpkin_module.dia_trim);
     dia_set_mono(pumpkin_module.dia, pumpkin_module.mono);
   }
 
