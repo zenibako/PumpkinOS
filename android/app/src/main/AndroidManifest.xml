@@ -28,6 +28,30 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Open with" / "Share" a Palm app (.prc), database (.pdb) or web clipping (.pqa):
+                 PumpkinActivity copies it into vfs/app_install. Many file managers report these
+                 as application/octet-stream, so that type is accepted too. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.palm" />
+                <data android:mimeType="application/x-palm-database" />
+                <data android:mimeType="application/x-pilot" />
+                <data android:mimeType="application/x-pilot-prc" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.palm" />
+                <data android:mimeType="application/x-palm-database" />
+                <data android:mimeType="application/x-pilot" />
+                <data android:mimeType="application/x-pilot-prc" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
