@@ -3314,7 +3314,7 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   BitmapType *bmp;
   ColorTableType *colorTable = NULL;
-  Coord width, height, oldHeight;
+  Coord width, height, oldWidth, oldHeight;
   UInt16 depth, rowBytes;
   UInt8 *ram;
   DrawStateType oldState;
@@ -3414,6 +3414,7 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
             module->legacyDepth = depth;
           }
 
+          oldWidth = module->width;
           oldHeight = module->height;
           module->width = width;
           module->height = height;
@@ -3429,7 +3430,8 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
           //put4b((UInt8 *)colorTable - ram, (UInt8 *)bmp, BitmapV3FieldColorTable);
           put4b(ptr2addr(ram, colorTable), (UInt8 *)bmp, BitmapV3FieldColorTable);
 
-          if (module->keepContents) {
+          // rows can be kept only at the same width (same row stride)
+          if (module->keepContents && module->width == oldWidth) {
             // the app keeps its colours and drawing state too
             MemMove(&module->drawState, &oldState, sizeof(DrawStateType));
             if (module->height > oldHeight) {

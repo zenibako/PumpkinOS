@@ -3206,22 +3206,30 @@ int pumpkin_change_display(int width, int height) {
 }
 
 static int pumpkin_changed_display(pumpkin_task_t *task, task_screen_t *screen, int width, int height) {
-  surface_t *surface;
+  surface_t *surface, *msurface = NULL;
   texture_t *texture, *old;
   uint32_t bg;
   int r = -1;
 
-  if ((surface = surface_create(width, height, pumpkin_module.encoding)) != NULL) {
+  if (screen->msurface) {
+    // mono mode dithers into this one, it must match the new size
+    if ((msurface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+      return -1;
+    }
+  }
+
+  if ((surface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+    if (msurface) surface_destroy(msurface);
+  } else {
     bg = surface->color_rgb(surface->data, 255, 255, 255, 255);
     surface_rectangle(surface, 0, 0, width - 1, height - 1, 1, bg);
     surface_draw(surface, 0, 0, screen->surface, 0, 0, task->width, task->height);
     surface_destroy(screen->surface);
     screen->surface = surface;
 
-    if (screen->msurface) {
-      // mono mode dithers into this one, it must match the new size
+    if (msurface) {
       surface_destroy(screen->msurface);
-      screen->msurface = surface_create(width, height, pumpkin_module.encoding);
+      screen->msurface = msurface;
     }
 
     screen->x0 = 0;

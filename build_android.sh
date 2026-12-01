@@ -36,6 +36,16 @@ MARK="$ROOT/bin/.platform"
 
 die() { echo "$*" >&2; exit 1; }
 
+# clean needs none of the tools below (build_mac.sh runs it before a desktop
+# build). The NDK path only has to be set for make, and UNICORN brings in
+# UnicornArm's objects. If make fails, set -e stops here and the marker stays.
+if [ "$1" = "clean" ]; then
+  make -C src OSNAME=Android MACHINE=aarch64 BITS=64 NDK=none \
+    SDL2="$SDL2" SDL2_LIB="$SDL2/libs/$ABI" UNICORN="$UNICORN_SRC" clean
+  rm -rf "$SDL2/libs" "$SDL2/obj" "$APP/jniLibs" "$APP/assets" "$APP/java/org/libsdl" "$ROOT/android/app/build" "$MARK"
+  exit 0
+fi
+
 # ---- tools ---------------------------------------------------------------
 
 if [ -z "$ANDROID_HOME" ]; then
@@ -66,12 +76,6 @@ fi
 [ -n "$JAVA_HOME" ] && export JAVA_HOME
 
 MAKEVARS="OSNAME=Android MACHINE=aarch64 BITS=64 NDK=$TOOLCHAIN SDL2=$SDL2 SDL2_LIB=$SDL2/libs/$ABI"
-
-if [ "$1" = "clean" ]; then
-  [ -d "$SDL2" ] && make -C src $MAKEVARS clean || true
-  rm -rf "$SDL2/libs" "$SDL2/obj" "$APP/jniLibs" "$APP/assets" "$APP/java/org/libsdl" "$ROOT/android/app/build" "$MARK"
-  exit 0
-fi
 
 # ---- SDL2 ----------------------------------------------------------------
 
@@ -128,8 +132,9 @@ if [ ! -f "$MARK" ] && ls bin/*.so >/dev/null 2>&1; then
 fi
 
 echo "Building PumpkinOS for Android ($ABI)"
-make -C src $MAKEVARS
+# marker first, so that a failed build is still cleaned before a desktop one
 mkdir -p bin && echo android > "$MARK"
+make -C src $MAKEVARS
 
 # ---- Android project -----------------------------------------------------
 

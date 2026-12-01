@@ -402,7 +402,9 @@ static int libos_start(int pe) {
       if (data->dia || data->height == 0) {
         // dia_trim takes that many blank rows out of the button row, for an
         // exact scale on the host screen (e.g. 532 = 800 / 1.5 on Android)
-        if (data->diatrim < 0 || data->diatrim > BUTTONS_HEIGHT / 2 || (data->diatrim & 1)) data->diatrim = 0;
+        // (at most half the button row, which is half as tall at low density)
+        int maxtrim = data->density == kDensityDouble ? BUTTONS_HEIGHT / 2 : BUTTONS_HEIGHT / 4;
+        if (data->diatrim < 0 || data->diatrim > maxtrim || (data->diatrim & 1)) data->diatrim = 0;
         data->height = data->dia ? (data->width * 3 ) / 2 + BUTTONS_HEIGHT - data->diatrim : data->width;
       }
     }

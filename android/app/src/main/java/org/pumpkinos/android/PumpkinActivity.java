@@ -72,11 +72,11 @@ public class PumpkinActivity extends SDLActivity {
         }
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-        int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
         if (level < 0 || scale <= 0) {
             return;
         }
-        boolean plugged = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+        // on external power, whether or not it is charging right now
+        boolean plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
         try {
             nativeSetBattery(level * 100 / scale, plugged);
         } catch (UnsatisfiedLinkError e) {

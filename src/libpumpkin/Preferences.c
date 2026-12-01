@@ -224,7 +224,9 @@ static void initPrefs(SystemPreferencesType *prefs) {
 int PrefInitModule(void) {
   LmLocaleType systemLocale;
   UInt16 size;
+#if defined(ANDROID)
   int zone, dst;
+#endif
 
   mutex = mutex_create("prefs");
   size = sizeof(SystemPreferencesType);
@@ -246,13 +248,15 @@ int PrefInitModule(void) {
     OmSetSystemLocale(&systemLocale);
   }
 
-  // follow the host's time zone and daylight saving, which can change
-  // between runs (travel, DST switches)
+#if defined(ANDROID)
+  // follow the phone's time zone and daylight saving, which can change
+  // between runs (travel, DST switches); desktop keeps its saved preferences
   if (sys_timezone(&zone, &dst) == 0) {
     debug(DEBUG_INFO, PALMOS_MODULE, "host time zone %d minutes, daylight saving %d minutes", zone, dst);
     prefs.timeZone = zone;
     prefs.daylightSavingAdjustment = dst;
   }
+#endif
 
   if (DmFindDatabase(0, SAVED_PREFS) == 0) {
     DmCreateDatabase(0, SAVED_PREFS, sysFileCSystem, sysFileTSavedPreferences, true);
