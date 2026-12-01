@@ -50,6 +50,7 @@ struct dia_t {
   int button_width;
   int button_height;
   int trim;
+  int native_kbd;
   int icon_width;
   int graffiti_alpha;
   uint64_t graffiti_t0;
@@ -110,6 +111,10 @@ static uint8_t *dia_buffer(dia_t *dia, int x, int y, int w, int h) {
   }
 
   return (uint8_t *)dia->msurface->getbuffer(dia->msurface->data, &len);
+}
+
+void dia_set_native_keyboard(dia_t *dia, int on) {
+  if (dia) dia->native_kbd = on;
 }
 
 void dia_set_mono(dia_t *dia, int mono) {
@@ -652,6 +657,11 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
           //}
           break;
         case ICON_KBD:
+          if (dia->native_kbd && dia->wp->text_input) {
+            // the host's keyboard (Android) instead of the Palm one
+            dia->wp->text_input(dia->w, -1);
+            break;
+          }
           switch (dia->mode) {
             case DIA_MODE_GRAF:
               dia_set_mode(dia, (dia->graffiti_state == GRAFFITI_SHIFT || dia->graffiti_state == GRAFFITI_CAPS) ? DIA_MODE_UPPER : DIA_MODE_LOWER);

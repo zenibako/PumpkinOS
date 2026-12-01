@@ -104,6 +104,54 @@ Err SysLaunchConsole(void) {
   return 0;
 }
 
+// Hard buttons 1-4 launch the app set for them in the preferences
+// (Date Book, Address Book, To Do List and Memo Pad by default). Pressed in
+// that app itself, the key is left to the app, as on a Palm.
+static Boolean SysLaunchHardButtonApp(WChar chr) {
+  DmSearchStateType state;
+  EventType appStop;
+  LocalID dbID;
+  UInt32 creator, result;
+  UInt16 cardNo;
+  char screator[8];
+
+  switch (chr) {
+    case vchrHard1: creator = PrefGetPreference(prefHard1CharAppCreator); break;
+    case vchrHard2: creator = PrefGetPreference(prefHard2CharAppCreator); break;
+    case vchrHard3: creator = PrefGetPreference(prefHard3CharAppCreator); break;
+    case vchrHard4: creator = PrefGetPreference(prefHard4CharAppCreator); break;
+    default: return false;
+  }
+
+  if (creator == 0 || creator == pumpkin_get_app_creator()) {
+    return false;
+  }
+
+  pumpkin_id2s(creator, screator);
+  if (DmGetNextDatabaseByTypeCreator(true, &state, sysFileTApplication, creator, true, &cardNo, &dbID) != errNone || dbID == 0) {
+    debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button app '%s' is not installed", screator);
+    return false;
+  }
+
+  debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button launches '%s'", screator);
+  if (pumpkin_get_mode() == 1) {
+    if (pumpkin_get_app_creator() == 'lnch') {
+      // from the Launcher, like tapping the app's icon
+      SysAppLaunch(cardNo, dbID, sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp, sysAppLaunchCmdNormalLaunch, NULL, &result);
+    } else {
+      // quit this app; the Launcher, which launched it, starts the new one
+      pumpkin_set_pending_switch(dbID);
+      MemSet(&appStop, sizeof(EventType), 0);
+      appStop.eType = appStopEvent;
+      EvtAddEventToQueue(&appStop);
+    }
+  } else {
+    SysUIAppSwitch(cardNo, dbID, sysAppLaunchCmdNormalLaunch, NULL);
+  }
+
+  return true;
+}
+
 Boolean SysHandleEvent(EventPtr eventP) {
   EventType appStop;
   Boolean handled = false;
@@ -116,6 +164,8 @@ Boolean SysHandleEvent(EventPtr eventP) {
         appStop.eType = appStopEvent;
         EvtAddEventToQueue(&appStop);
         handled = true;
+      } else if (eventP->data.keyDown.modifiers & commandKeyMask) {
+        handled = SysLaunchHardButtonApp(eventP->data.keyDown.chr);
       }
       break;
     default:

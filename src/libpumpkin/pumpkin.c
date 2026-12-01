@@ -251,7 +251,9 @@ typedef struct {
   int encoding, abgr;
   int width, height, full_height;
   int density, depth, hdepth, mono;
+  LocalID pending_switch;
   int dia_trim;
+  int native_keyboard;
   int fullrefresh;
   int osversion;
   int locked;
@@ -1169,6 +1171,11 @@ char *pumpkin_get_string_option(char *name) {
   return r;
 }
 
+// The input area's keyboard button opens the host's keyboard (Android).
+void pumpkin_set_native_keyboard(int on) {
+  pumpkin_module.native_keyboard = on;
+}
+
 // Rows taken out of the input area's button row (see dia_init).
 void pumpkin_set_dia_trim(int trim) {
   pumpkin_module.dia_trim = trim;
@@ -1193,6 +1200,7 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
   if (dia) {
     pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble, pumpkin_module.dia_trim);
     dia_set_mono(pumpkin_module.dia, pumpkin_module.mono);
+    dia_set_native_keyboard(pumpkin_module.dia, pumpkin_module.native_keyboard);
   }
 
   if (pumpkin_module.mode == 2) {
@@ -3153,6 +3161,11 @@ uint32_t pumpkin_fork(void) {
 }
 
 // Launch a specified application as a subroutine of the caller.
+// Single app mode: the app to launch when the current one has quit.
+void pumpkin_set_pending_switch(LocalID dbID) {
+  pumpkin_module.pending_switch = dbID;
+}
+
 Err SysAppLaunch(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, MemPtr cmdPBP, UInt32 *resultP) {
   return SysAppLaunchEx(cardNo, dbID, launchFlags, cmd, cmdPBP, resultP, NULL);
 }
@@ -3169,6 +3182,16 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
     if (!task || (task && dbID != task->dbID) || (launchFlags & sysAppLaunchFlagFork)) {
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
+      // single app mode: an app asked for a switch to another app while it
+      // ran (a hard button); it has quit now, so launch that app from here
+      while (pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp) && pumpkin_module.pending_switch) {
+        dbID = pumpkin_module.pending_switch;
+        pumpkin_module.pending_switch = 0;
+        if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
+          debug(DEBUG_INFO, PUMPKINOS, "switching to \"%s\"", name);
+          pumpkin_launch_request(dbID, name, sysAppLaunchCmdNormalLaunch, NULL, launchFlags, NULL, 1);
+        }
+      }
     } else {
       debug(DEBUG_INFO, PUMPKINOS, "calling self with launchCode %d", cmd);
       sys_memset(&request, 0, sizeof(launch_request_t));
@@ -4138,15 +4161,14 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
       switch (ev) {
         case WINDOW_KEYDOWN:
+          // keys from a host keyboard (also the Android one) reach the app
+          // with or without the input area, whose own buttons and keyboard
+          // send their keys directly
           pumpkin_set_key(arg1);
-          if (pumpkin_module.dia) {
-            ev = 0;
-          } else {
-            *key = arg1;
-            *mods = pumpkin_module.modMask;
-            *buttons = 0;
-            ev = MSG_KEYDOWN;
-          }
+          *key = arg1;
+          *mods = pumpkin_module.modMask;
+          *buttons = 0;
+          ev = MSG_KEYDOWN;
           break;
         case WINDOW_KEYUP:
           if (arg1 == WINDOW_KEY_F12) {

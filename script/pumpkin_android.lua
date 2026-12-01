@@ -42,6 +42,13 @@ pumpkin.start {
   -- exactly 1.5x to the phone's 480x800 (798 rows), every pixel 1 or 2 wide
   -- in a regular pattern
   dia_trim = 12,
+  -- apps the four dock buttons launch, by creator code (Date Book, Address
+  -- Book, To Do List, Memo Pad); e.g. "date Rall CHSS memo" puts Rally 1000
+  -- and PalmFish on buttons 2 and 3, "-" keeps a button as it is
+  buttons = "date addr todo memo",
+  -- the K button in the input area opens the phone's own keyboard instead
+  -- of the Palm one; typing then goes into the active Palm text field
+  android_keyboard = true,
   fullscreen = true,
   fullrefresh = fullrefresh,
   depth    = 16,

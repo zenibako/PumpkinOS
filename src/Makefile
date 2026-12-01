@@ -68,7 +68,8 @@ ifeq ($(SDL2),)
 ERROR=make_error
 ERROR_MSG=Set SDL2 to an SDL2 source tree built for Android (build_android.sh does this)
 endif
-BASE_MODULES=pilrc prcbuild libpit lua libpumpkin libos BOOT Launcher Preferences
+# with the PIM apps, which the dock's hard buttons launch
+BASE_MODULES=pilrc prcbuild libpit lua libpumpkin libos BOOT Launcher Preferences DateBook AddressBook ToDoList MemoPad
 ifneq ($(UNICORN),)
 UNICORN_MODULE=UnicornArm
 endif

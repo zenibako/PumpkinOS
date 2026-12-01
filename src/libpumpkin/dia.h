@@ -17,6 +17,7 @@ int dia_get_trigger(dia_t *dia);
 int dia_set_state(dia_t *dia, int state);
 int dia_get_state(dia_t *dia);
 int dia_get_max_main_dimension(dia_t *dia, int *width, int *height);
+void dia_set_native_keyboard(dia_t *dia, int on);
 int dia_get_taskbar_dimension(dia_t *dia, int *width, int *height);
 int dia_get_graffiti_dimension(dia_t *dia, int *width, int *height);
 int dia_get_main_dimension(dia_t *dia, int *width, int *height);
