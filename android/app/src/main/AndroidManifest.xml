@@ -28,6 +28,31 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Open with" and Share for Palm apps (.prc) and databases (.pdb):
+                 PumpkinActivity checks the file is a Palm database and installs it -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-pilot" />
+                <data android:mimeType="application/vnd.palm" />
+                <data android:mimeType="application/x-palm-database" />
+                <data android:mimeType="application/octet-stream" />
+                <!-- Android types .prc files as MobiPocket books (also Palm databases) -->
+                <data android:mimeType="application/x-mobipocket-ebook" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-pilot" />
+                <data android:mimeType="application/vnd.palm" />
+                <data android:mimeType="application/x-palm-database" />
+                <data android:mimeType="application/octet-stream" />
+                <!-- Android types .prc files as MobiPocket books (also Palm databases) -->
+                <data android:mimeType="application/x-mobipocket-ebook" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

@@ -6,9 +6,13 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -51,9 +55,158 @@ public class PumpkinActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         installFiles();
+        // a Palm app opened with PumpkinOS while it was not running: put it in
+        // vfs/app_install, which PumpkinOS installs when it starts
+        Intent intent = getIntent();
+        if (receive(intent, new File(rootDir(), "vfs/app_install"), false)) {
+            // keep SDLActivity from passing the content: URI on as a file
+            setIntent(new Intent(Intent.ACTION_MAIN));
+        }
         super.onCreate(savedInstanceState);
         // sticky: the current state is delivered right away, then each change
         sendBattery(registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+    }
+
+    // "Open with" or Share while PumpkinOS is running: the file goes through
+    // the same path as a file dropped on the desktop window, and the Launcher
+    // installs it right away
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (SDLActivity.mSDLThread != null) {
+            receive(intent, new File(getCacheDir(), "incoming"), true);
+        } else {
+            receive(intent, new File(rootDir(), "vfs/app_install"), false);
+        }
+    }
+
+    // Copies a .prc/.pdb from an intent into dir; with drop, hands it to
+    // PumpkinOS as a dropped file. Returns true if the intent carried a file.
+    private boolean receive(Intent intent, File dir, boolean drop) {
+        if (intent == null) {
+            return false;
+        }
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        }
+        if (uri == null) {
+            return false;
+        }
+
+        byte[] header = new byte[78];
+        String name;
+        File tmp = new File(dir, ".incoming");
+        try {
+            dir.mkdirs();
+            if (drop) {
+                // files received earlier were copied into PumpkinOS already
+                File[] old = dir.listFiles();
+                if (old != null) {
+                    for (File f : old) f.delete();
+                }
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) {
+                    throw new IOException("no data");
+                }
+                byte[] buf = new byte[65536];
+                int n, total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    if (total < header.length) {
+                        System.arraycopy(buf, 0, header, total, Math.min(n, header.length - total));
+                    }
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+                if (total < header.length) {
+                    throw new IOException("too short for a Palm database");
+                }
+            }
+            name = isPalmDatabase(header, tmp.length()) ? palmFileName(header, displayName(uri)) : null;
+            if (name == null) {
+                throw new IOException("not a Palm app or database");
+            }
+            File dest = new File(dir, name);
+            if (!tmp.renameTo(dest)) {
+                throw new IOException("could not rename to " + name);
+            }
+            Log.i(TAG, "received " + name + " for installation");
+            if (drop) {
+                SDLActivity.onNativeDropFile(dest.getAbsolutePath());
+            }
+            Toast.makeText(this, "Installing " + name, Toast.LENGTH_SHORT).show();
+        } catch (IOException | SecurityException e) {
+            Log.e(TAG, "could not receive " + uri, e);
+            tmp.delete();
+            Toast.makeText(this, "PumpkinOS: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (Exception e) {
+            // no name, fall back to the Palm database name
+        }
+        return uri.getLastPathSegment();
+    }
+
+    // A Palm database header: a NUL-terminated printable name in the first
+    // 32 bytes, printable type and creator, and room for its record list.
+    static boolean isPalmDatabase(byte[] h, long length) {
+        int n = 0;
+        while (n < 32 && h[n] != 0) {
+            if (h[n] < 32 || h[n] > 126) return false;
+            n++;
+        }
+        if (n == 0 || n == 32) return false;
+        for (int i = 60; i < 68; i++) {
+            if (h[i] < 32 || h[i] > 126) return false;
+        }
+        boolean resource = (h[33] & 0x01) != 0;
+        int records = ((h[76] & 0xff) << 8) | (h[77] & 0xff);
+        return length >= 78 + (long) records * (resource ? 10 : 8);
+    }
+
+    // A file name PumpkinOS accepts (printable ASCII, no path), with .prc for
+    // a resource database and .pdb otherwise; null if the header is not a
+    // Palm database (type and creator must be printable).
+    static String palmFileName(byte[] h, String display) {
+        for (int i = 60; i < 68; i++) {
+            if (h[i] < 32 || h[i] > 126) {
+                return null;
+            }
+        }
+        boolean resource = (h[33] & 0x01) != 0;
+        String ext = resource ? ".prc" : ".pdb";
+
+        String base = display;
+        if (base != null) {
+            int slash = base.lastIndexOf('/');
+            if (slash >= 0) base = base.substring(slash + 1);
+            String lower = base.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".prc") || lower.endsWith(".pdb") || lower.endsWith(".pqa")) {
+                base = base.substring(0, base.length() - 4);
+            }
+        }
+        if (base == null || base.isEmpty()) {
+            int n = 0;
+            while (n < 32 && h[n] != 0) n++;
+            base = new String(h, 0, n, java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (char c : base.toCharArray()) {
+            sb.append(c >= 32 && c <= 126 && c != '/' && c != '\\' && c != '%' ? c : '_');
+        }
+        String clean = sb.toString().replace("..", "_").trim();
+        if (clean.isEmpty()) clean = "app";
+        return clean + ext;
     }
 
     @Override
