@@ -3192,6 +3192,9 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
           pumpkin_launch_request(dbID, name, sysAppLaunchCmdNormalLaunch, NULL, launchFlags, NULL, 1);
         }
       }
+      // a hard button pressed in an app run as a subroutine only quits it:
+      // the switch must not wait for some later app to quit
+      if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = 0;
     } else {
       debug(DEBUG_INFO, PUMPKINOS, "calling self with launchCode %d", cmd);
       sys_memset(&request, 0, sizeof(launch_request_t));

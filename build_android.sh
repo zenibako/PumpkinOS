@@ -118,9 +118,12 @@ if [ "$NO_UNICORN" != "1" ]; then
       -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF
     "$CMAKE" --build "$UNICORN_BUILD" -j4
   fi
-  # the UnicornArm Makefile expects $UNICORN/include and $UNICORN/build
-  ln -sfn "$UNICORN_BUILD" "$UNICORN_SRC/build"
-  MAKEVARS="$MAKEVARS UNICORN=$UNICORN_SRC"
+  # the Android library is passed by path: $UNICORN/build is the desktop
+  # build's (build_mac.sh), and an old link here to the Android one goes
+  if [ -L "$UNICORN_SRC/build" ] && [ "$(readlink "$UNICORN_SRC/build")" = "$UNICORN_BUILD" ]; then
+    rm "$UNICORN_SRC/build"
+  fi
+  MAKEVARS="$MAKEVARS UNICORN=$UNICORN_SRC UNICORN_LIB=$UNICORN_BUILD/libunicorn.a"
 fi
 
 # ---- PumpkinOS -----------------------------------------------------------

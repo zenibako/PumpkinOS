@@ -170,18 +170,13 @@ public class PumpkinActivity extends SDLActivity {
         return uri.getLastPathSegment();
     }
 
-    // A Palm database header: a NUL-terminated printable name in the first
-    // 32 bytes, printable type and creator, and room for its record list.
+    // A Palm database header: a NUL-terminated name in the first 32 bytes
+    // and room for its record list. Like PumpkinOS's own installer, the
+    // characters in the name, type and creator are not checked.
     static boolean isPalmDatabase(byte[] h, long length) {
         int n = 0;
-        while (n < 32 && h[n] != 0) {
-            if (h[n] < 32 || h[n] > 126) return false;
-            n++;
-        }
+        while (n < 32 && h[n] != 0) n++;
         if (n == 0 || n == 32) return false;
-        for (int i = 60; i < 68; i++) {
-            if (h[i] < 32 || h[i] > 126) return false;
-        }
         boolean resource = (h[33] & 0x01) != 0;
         int records = ((h[76] & 0xff) << 8) | (h[77] & 0xff);
         return length >= 78 + (long) records * (resource ? 10 : 8);
@@ -189,13 +184,8 @@ public class PumpkinActivity extends SDLActivity {
 
     // A file name PumpkinOS accepts (printable ASCII, no path), with .prc for
     // a resource database and .pdb otherwise; null if the header is not a
-    // Palm database (type and creator must be printable).
+    // Palm database.
     static String palmFileName(byte[] h, String display) {
-        for (int i = 60; i < 68; i++) {
-            if (h[i] < 32 || h[i] > 126) {
-                return null;
-            }
-        }
         boolean resource = (h[33] & 0x01) != 0;
         String ext = resource ? ".prc" : ".pdb";
 

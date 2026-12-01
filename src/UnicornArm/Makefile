@@ -49,9 +49,10 @@ endif
 endif
 
 ifeq ($(OSNAME),Android)
-# built by build_android.sh with the NDK (ARM only, static)
+# built by build_android.sh with the NDK (ARM only, static); it passes
+# UNICORN_LIB, which keeps the desktop build/ directory out of it
 UNICORN_INC=-I$(UNICORN)/include
-UNICORN_LIB=$(UNICORN)/build/libunicorn.a
+UNICORN_LIB?=$(UNICORN)/build-android-arm64-v8a/libunicorn.a
 endif
 
 ifeq ($(OSNAME),Haiku)
