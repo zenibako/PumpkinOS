@@ -42,6 +42,8 @@
                 <data android:mimeType="application/octet-stream" />
                 <!-- Android types .prc files as MobiPocket books (also Palm databases) -->
                 <data android:mimeType="application/x-mobipocket-ebook" />
+                <!-- and .pdb files as Protein Data Bank files -->
+                <data android:mimeType="chemical/x-pdb" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -52,6 +54,8 @@
                 <data android:mimeType="application/octet-stream" />
                 <!-- Android types .prc files as MobiPocket books (also Palm databases) -->
                 <data android:mimeType="application/x-mobipocket-ebook" />
+                <!-- and .pdb files as Protein Data Bank files -->
+                <data android:mimeType="chemical/x-pdb" />
             </intent-filter>
         </activity>
     </application>
