@@ -562,10 +562,27 @@ static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2
             r = WINDOW_EXPOSE;
             break;
 #endif
+#if defined(ANDROID)
+          // PumpkinOS only draws a frame when something changed: one is
+          // needed when the window comes back (from another app or the
+          // lock screen)
+          case SDL_WINDOWEVENT_EXPOSED:
+          case SDL_WINDOWEVENT_SHOWN:
+          case SDL_WINDOWEVENT_RESTORED:
+          case SDL_WINDOWEVENT_FOCUS_GAINED:
+            r = WINDOW_EXPOSE;
+            break;
+#endif
           default:
             break;
         }
         break;
+#if defined(ANDROID)
+      case SDL_APP_DIDENTERFOREGROUND:
+      case SDL_RENDER_TARGETS_RESET:
+        r = WINDOW_EXPOSE;
+        break;
+#endif
       case SDL_DROPFILE:
         if (window->drop_callback && ev.drop.file) {
           debug(DEBUG_INFO, "SDL", "file \"%s\" dropped", ev.drop.file);

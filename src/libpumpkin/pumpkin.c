@@ -267,6 +267,7 @@ typedef struct {
   uint64_t extKeyMask[2];
   uint32_t lockKey, lockModifiers;
   int64_t lastUpdate;
+  int64_t lastFrame;
   int num_used;
   int task_order[MAX_TASKS];
   pumpkin_task_t tasks[MAX_TASKS];
@@ -3351,7 +3352,14 @@ static int draw_task(int i, int *x, int *y, int *w, int *h) {
 
     if (screen->dirty) {
       if (pumpkin_module.mono) {
-        surface_dither(screen->msurface, 0, 0, screen->surface, 0, 0, screen->surface->width, screen->surface->height, pumpkin_module.mono);
+        // only the changed area is converted to grey: the conversion maps
+        // each pixel on its own (no error is spread to its neighbours), so
+        // the rest of the grey copy is still right. Converting the whole
+        // screen on every change made drawing slow on the phone.
+        if (screen->x1 >= screen->x0 && screen->y1 >= screen->y0) {
+          surface_dither(screen->msurface, screen->x0, screen->y0, screen->surface, screen->x0, screen->y0,
+            screen->x1 - screen->x0 + 1, screen->y1 - screen->y0 + 1, pumpkin_module.mono);
+        }
         raw = (uint8_t *)screen->surface->getbuffer(screen->msurface->data, &len);
       } else {
         raw = (uint8_t *)screen->surface->getbuffer(screen->surface->data, &len);
@@ -4153,17 +4161,30 @@ static void pumpkin_update_single_app(void) {
 
   if ((now - pumpkin_module.lastUpdate) > 50000) {
     if (pumpkin_module.fullrefresh) {
-      draw_task(0, &x, &y, &w, &h);
-      wman_update(pumpkin_module.wm, 0, 0, 0, pumpkin_module.tasks[0].width, pumpkin_module.tasks[0].height);
-      pumpkin_module.render = 1;
-    } else if (draw_task(0, &x, &y, &w, &h)) {
-      wman_update(pumpkin_module.wm, 0, x, y, w, h);
-      pumpkin_module.render = 1;
-    }
-
-    if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) {
-      if (pumpkin_module.fullrefresh) dia_refresh(pumpkin_module.dia);
-      pumpkin_module.render = 1;
+      // The back buffer isn't kept between frames, so a frame redraws the
+      // whole screen. Only make a frame when something changed: redrawing
+      // and presenting 20 times a second when idle kept the CPU and the
+      // E Ink panel busy and slowed down the app's own drawing.
+      if (draw_task(0, &x, &y, &w, &h)) pumpkin_module.render = 1;
+      if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) pumpkin_module.render = 1;
+      // and once a second anyway, in case the host lost the frame
+      if ((now - pumpkin_module.lastFrame) > 1000000) pumpkin_module.render = 1;
+      if (pumpkin_module.render) {
+        pumpkin_module.lastFrame = now;
+        wman_update(pumpkin_module.wm, 0, 0, 0, pumpkin_module.tasks[0].width, pumpkin_module.tasks[0].height);
+        if (pumpkin_module.dia) {
+          dia_refresh(pumpkin_module.dia);
+          dia_update(pumpkin_module.dia);
+        }
+      }
+    } else {
+      if (draw_task(0, &x, &y, &w, &h)) {
+        wman_update(pumpkin_module.wm, 0, x, y, w, h);
+        pumpkin_module.render = 1;
+      }
+      if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) {
+        pumpkin_module.render = 1;
+      }
     }
 
     if (pumpkin_module.render) {
@@ -4192,6 +4213,11 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
 
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
       switch (ev) {
+        case WINDOW_EXPOSE:
+          // the host window must be drawn again
+          pumpkin_module.render = 1;
+          ev = 0;
+          break;
         case WINDOW_KEYDOWN:
           // keys from a host keyboard (also the Android one) reach the app
           // with or without the input area, whose own buttons and keyboard
