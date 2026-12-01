@@ -2203,7 +2203,14 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   }
 
   if (pumpkin_module.mono) {
-    screen->msurface = surface_create(width, height, pumpkin_module.encoding);
+    if ((screen->msurface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+      pumpkin_module.tasks[i].reserved = 0;
+      surface_destroy(screen->surface);
+      sys_free(task);
+      sys_free(screen);
+      mutex_unlock(mutex);
+      return -1;
+    }
   }
 
   screen->x0 = width;
