@@ -823,6 +823,19 @@ int dia_get_graffiti_dimension(dia_t *dia, int *width, int *height) {
   return r;
 }
 
+// The largest the main screen gets: with the input area folded.
+int dia_get_max_main_dimension(dia_t *dia, int *width, int *height) {
+  int r = -1;
+
+  if (dia && width && height) {
+    *width = dia->width;
+    *height = dia->height - dia->taskbar_height;
+    r = 0;
+  }
+
+  return r;
+}
+
 int dia_get_taskbar_dimension(dia_t *dia, int *width, int *height) {
   int r = -1;
 

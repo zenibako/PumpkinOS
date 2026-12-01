@@ -2154,7 +2154,7 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   char buf[32];
   uint16_t u16;
   uint32_t color;
-  int j, ptr;
+  int j, ptr, tw, th, maxWidth, maxHeight;
 
   if (mutex_lock(mutex) == -1) {
     return -1;
@@ -2336,8 +2336,23 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   pumpkin_module.tasks[i].density = task->density;
   pumpkin_module.tasks[i].depth = task->depth;
 
+  // With an input area the display grows when it is folded, so size the
+  // Window Manager (and its display bitmap) for the folded screen and then
+  // set the current size. Otherwise WinSetDisplayExtent() can't grow it and
+  // apps that size themselves from the display window stay square.
+  maxWidth = width;
+  maxHeight = height;
+  if (pumpkin_module.dia && dia_get_max_main_dimension(pumpkin_module.dia, &tw, &th) == 0) {
+    maxHeight = th;
+    if (task->density == kDensityLow && pumpkin_module.density != kDensityLow) maxHeight >>= 1;
+    if (maxHeight < height) maxHeight = height;
+  }
+
   UicInitModule();
-  WinInitModule(task->density, width, height, task->depth, littleEndian, NULL);
+  WinInitModule(task->density, maxWidth, maxHeight, task->depth, littleEndian, NULL);
+  if (maxHeight != height) {
+    WinSetDisplayExtent(width, height);
+  }
   FntInitModule(task->density);
   FrmInitModule();
   InsPtInitModule();
