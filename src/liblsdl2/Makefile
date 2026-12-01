@@ -21,6 +21,10 @@ STATIC=1
 else ifeq ($(OSNAME),Emscripten)
 STATIC=2
 CUSTOMFLAGS=-s USE_SDL=2
+else ifeq ($(OSNAME),Android)
+# SDL2 headers from the source tree, libSDL2.so built by build_android.sh
+CUSTOMFLAGS=$(MIXER_FLAGS) -I$(SDL2)/android-include
+LIBS=-L$(SDL2_LIB) -lSDL2 $(MIXER_LIBS)
 else ifeq ($(OSNAME),Darwin)
 SDL_PREFIX=$(shell sdl2-config --prefix)
 CUSTOMFLAGS=$(MIXER_FLAGS) $(OPENGL_FLAGS) -I$(SDL_PREFIX)/include -D_THREAD_SAFE -DGL_SILENCE_DEPRECATION

@@ -65,6 +65,10 @@ typedef struct {
 #endif
   void (*drop_callback)(char *filename, void *data);
   void *drop_data;
+  // characters from SDL_TEXTINPUT, returned as key down/up pairs
+  uint8_t textq[64];
+  int textq_n, textq_i, textq_up;
+  int text_on;
 } libsdl_window_t;
 
 typedef struct {
@@ -226,6 +230,10 @@ static int libsdl_init_video(void) {
   int flags, i, n, r = -1;
  
   flags = SDL_INIT_VIDEO;
+#if defined(ANDROID)
+  // deliver Back as a key (Palm Home, see map_key) instead of closing the app
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
 #ifdef SDL_OPENGL
   flags |= SDL_VIDEO_OPENGL;
 #endif
@@ -354,6 +362,10 @@ static int map_key(libsdl_window_t *window, SDL_Event *ev) {
           case SDLK_PAGEUP: key = WINDOW_KEY_PGUP; break;
           case SDLK_PAGEDOWN: key = WINDOW_KEY_PGDOWN; break;
           case SDLK_HOME: key = WINDOW_KEY_HOME; break;
+#if defined(ANDROID)
+          // Android's Back works like the Palm Home button
+          case SDLK_AC_BACK: key = WINDOW_KEY_HOME; break;
+#endif
 #if defined(DARWIN)
           case SDLK_END: key = WINDOW_KEY_F9; break; // End is the 5-way Select button
 #else
@@ -409,9 +421,76 @@ static int map_button(libsdl_window_t *window, SDL_Event *ev) {
   return 0;
 }
 
+// Unicode to the Palm OS character set (Windows-1252 compatible); 0 if the
+// character has no Palm equivalent.
+static uint8_t unicode_to_palm(uint32_t cp) {
+  static const struct { uint16_t u; uint8_t c; } cp1252[] = {
+    { 0x20AC, 0x80 }, { 0x201A, 0x82 }, { 0x0192, 0x83 }, { 0x201E, 0x84 }, { 0x2026, 0x85 },
+    { 0x2020, 0x86 }, { 0x2021, 0x87 }, { 0x02C6, 0x88 }, { 0x2030, 0x89 }, { 0x0160, 0x8A },
+    { 0x2039, 0x8B }, { 0x0152, 0x8C }, { 0x017D, 0x8E }, { 0x2018, 0x91 }, { 0x2019, 0x92 },
+    { 0x201C, 0x93 }, { 0x201D, 0x94 }, { 0x2022, 0x95 }, { 0x2013, 0x96 }, { 0x2014, 0x97 },
+    { 0x02DC, 0x98 }, { 0x2122, 0x99 }, { 0x0161, 0x9A }, { 0x203A, 0x9B }, { 0x0153, 0x9C },
+    { 0x017E, 0x9E }, { 0x0178, 0x9F }, { 0, 0 }
+  };
+  int i;
+
+  if (cp >= 0xA0 && cp <= 0xFF) return (uint8_t)cp;
+  for (i = 0; cp1252[i].u; i++) {
+    if (cp1252[i].u == cp) return cp1252[i].c;
+  }
+  return 0;
+}
+
+// While the host keyboard is open, printable characters come only from the
+// text it commits, in order; key events still bring backspace, enter and the
+// arrows. Otherwise (desktop) text events are ignored and key events carry
+// everything, so no character arrives twice.
+static int text_mode(libsdl_window_t *window) {
+  return window->text_on && SDL_IsTextInputActive();
+}
+
+static int printable_key(int key) {
+  return key >= 32 && key < 127;
+}
+
+// Text typed on a host keyboard (the Android on-screen keyboard)
+static void text_input(libsdl_window_t *window, char *s) {
+  uint8_t *u = (uint8_t *)s;
+  uint32_t cp;
+  uint8_t c;
+
+  if (!text_mode(window)) return;
+
+  while (*u) {
+    if (u[0] < 0x80) { cp = u[0]; u++; if (cp < 32 || cp == 127) continue; }
+    else if ((u[0] & 0xE0) == 0xC0 && u[1]) { cp = ((u[0] & 0x1F) << 6) | (u[1] & 0x3F); u += 2; }
+    else if ((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) { cp = ((u[0] & 0x0F) << 12) | ((u[1] & 0x3F) << 6) | (u[2] & 0x3F); u += 3; }
+    else if ((u[0] & 0xF8) == 0xF0 && u[1] && u[2] && u[3]) { cp = 0x10000; u += 4; }
+    else { u++; continue; }
+    if ((c = cp < 0x80 ? (uint8_t)cp : unicode_to_palm(cp)) != 0) {
+      if (window->textq_i == window->textq_n) window->textq_i = window->textq_n = 0;
+      if (window->textq_n < (int)sizeof(window->textq)) window->textq[window->textq_n++] = c;
+    } else {
+      debug(DEBUG_INFO, "SDL", "no Palm character for U+%04X", cp);
+    }
+  }
+}
+
 static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2) {
   SDL_Event ev;
   int has_ev, r = 0;
+
+  if (window->textq_i < window->textq_n) {
+    *arg1 = window->textq[window->textq_i];
+    *arg2 = 0;
+    if (!window->textq_up) {
+      window->textq_up = 1;
+      return WINDOW_KEYDOWN;
+    }
+    window->textq_up = 0;
+    window->textq_i++;
+    return WINDOW_KEYUP;
+  }
 
   has_ev = wait < 0 ? SDL_WaitEvent(&ev) : SDL_WaitEventTimeout(&ev, wait);
 
@@ -419,6 +498,7 @@ static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2
     switch (ev.type) {
       case SDL_KEYDOWN:
         *arg1 = map_key(window, &ev);
+        if (text_mode(window) && printable_key(*arg1)) break;
         // try to avoid multiple key press events when holding down a key
         if (*arg1 != window->last_key || ev.key.timestamp - window->last_timestamp > 200) {
           if (*arg1) r = WINDOW_KEYDOWN;
@@ -428,8 +508,12 @@ static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2
         break;
       case SDL_KEYUP:
         *arg1 = map_key(window, &ev);
+        if (text_mode(window) && printable_key(*arg1)) break;
         if (*arg1) r = WINDOW_KEYUP;
         window->last_timestamp = 0;
+        break;
+      case SDL_TEXTINPUT:
+        text_input(window, ev.text.text);
         break;
       case SDL_MOUSEBUTTONDOWN:
         *arg1 = map_button(window, &ev);
@@ -478,10 +562,27 @@ static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2
             r = WINDOW_EXPOSE;
             break;
 #endif
+#if defined(ANDROID)
+          // PumpkinOS only draws a frame when something changed: one is
+          // needed when the window comes back (from another app or the
+          // lock screen)
+          case SDL_WINDOWEVENT_EXPOSED:
+          case SDL_WINDOWEVENT_SHOWN:
+          case SDL_WINDOWEVENT_RESTORED:
+          case SDL_WINDOWEVENT_FOCUS_GAINED:
+            r = WINDOW_EXPOSE;
+            break;
+#endif
           default:
             break;
         }
         break;
+#if defined(ANDROID)
+      case SDL_APP_DIDENTERFOREGROUND:
+      case SDL_RENDER_TARGETS_RESET:
+        r = WINDOW_EXPOSE;
+        break;
+#endif
       case SDL_DROPFILE:
         if (window->drop_callback && ev.drop.file) {
           debug(DEBUG_INFO, "SDL", "file \"%s\" dropped", ev.drop.file);
@@ -812,7 +913,12 @@ static int libsdl_video_setup(libsdl_window_t *window) {
   }
 #else
   if (window->fullscreen) {
+#if defined(ANDROID)
+    // E Ink: keep pixel edges hard instead of blurring them into greys
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+#else
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+#endif
     SDL_RenderSetLogicalSize(window->renderer, w, h);
   } else {
     debug(DEBUG_INFO, "SDL", "set window border");
@@ -825,6 +931,11 @@ static int libsdl_video_setup(libsdl_window_t *window) {
 #endif
 
   SDL_SetRenderDrawBlendMode(window->renderer, SDL_BLENDMODE_BLEND);
+#if defined(ANDROID)
+  // E Ink: clear to white, so the letterbox strips around the scaled
+  // screen look like paper instead of solid black bars
+  SDL_SetRenderDrawColor(window->renderer, 0xff, 0xff, 0xff, 0xff);
+#endif
 
   SDL_RenderClear(window->renderer);
   SDL_RenderPresent(window->renderer);
@@ -1010,6 +1121,29 @@ static int libsdl_window_render(window_t *_window) {
   return r;
 }
 
+#if defined(ANDROID)
+// The fullscreen display is scaled 1.5x, where every second host pixel
+// samples exactly on the edge between two texels, and the GPU rounds those
+// ties inconsistently. A quarter texel shift moves every sample off an
+// edge, so each source pixel is always 1 or 2 host pixels in a fixed
+// 1-2-1-2 pattern.
+static int render_copy(libsdl_window_t *window, SDL_Texture *t, const SDL_Rect *src, const SDL_Rect *dst) {
+  SDL_FRect fdst;
+
+  if (!window->fullscreen) {
+    return SDL_RenderCopy(window->renderer, t, src, dst);
+  }
+  fdst.x = dst->x + 0.25f;
+  fdst.y = dst->y + 0.25f;
+  fdst.w = dst->w;
+  fdst.h = dst->h;
+
+  return SDL_RenderCopyF(window->renderer, t, src, &fdst);
+}
+#else
+#define render_copy(window, t, src, dst) SDL_RenderCopy((window)->renderer, t, src, dst)
+#endif
+
 static int libsdl_window_erase(window_t *_window, uint32_t bg) {
   libsdl_window_t *window;
   int r = -1;
@@ -1153,7 +1287,7 @@ static int libsdl_window_draw_texture_rect(window_t *_window, texture_t *texture
     dst.h = h * window->yfactor;
 
     //r = SDL_RenderCopyEx(window->renderer, texture->t, &src, &dst, 0, NULL, SDL_FLIP_NONE);
-    r = SDL_RenderCopy(window->renderer, texture->t, &src, &dst);
+    r = render_copy(window, texture->t, &src, &dst);
 
     if (r != 0)  {
       debug(DEBUG_ERROR, "SDL", "SDL_RenderCopy failed");
@@ -1178,7 +1312,7 @@ static int libsdl_window_draw_texture(window_t *_window, texture_t *texture, int
     dst.h = texture->height * window->yfactor;
 
     //r = SDL_RenderCopyEx(window->renderer, texture->t, NULL, &dst, 90, &center, SDL_FLIP_NONE);
-    r = SDL_RenderCopy(window->renderer, texture->t, NULL, &dst);
+    r = render_copy(window, texture->t, NULL, &dst);
 
     if (r != 0)  {
       debug(DEBUG_ERROR, "SDL", "SDL_RenderCopy failed");
@@ -1476,6 +1610,29 @@ static int libsdl_window_shader(window_t *_window, int i, char *vertex, int vlen
   return r;
 }
 #endif
+
+static int libsdl_window_text_input(window_t *_window, int show) {
+  libsdl_window_t *window = (libsdl_window_t *)_window;
+  SDL_Rect rect;
+
+  // SDL may report text input as active before the keyboard was ever shown,
+  // and it ends text input when the keyboard is closed with Back: shown is
+  // what was asked for here and SDL still agrees with
+  if (show < 0) show = !(window->text_on && SDL_IsTextInputActive());
+  window->text_on = show;
+  if (show) {
+    // the text "caret" at the top, so the host does not pan the screen up
+    rect.x = rect.y = 0;
+    rect.w = rect.h = 1;
+    SDL_SetTextInputRect(&rect);
+    SDL_StartTextInput();
+  } else {
+    SDL_StopTextInput();
+  }
+  debug(DEBUG_INFO, "SDL", "text input %s", show ? "on" : "off");
+
+  return show;
+}
 
 static int libsdl_window_drop_file(window_t *_window, void (*callback)(char *filename, void *data), void *data) {
   libsdl_window_t *window = (libsdl_window_t *)_window;
@@ -1802,6 +1959,7 @@ int liblsdl2_load(void) {
   window_provider.shader = libsdl_window_shader;
 #endif
   window_provider.drop_file = libsdl_window_drop_file;
+  window_provider.text_input = libsdl_window_text_input;
 
   sys_memset(&audio_provider, 0, sizeof(audio_provider));
   audio_provider.init = libsdl_audio_init;

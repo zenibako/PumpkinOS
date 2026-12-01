@@ -61,6 +61,20 @@ endif
 
 EXTRA_MODULES=$(UNICORN_MODULE) liblsdl2 haiku
 
+else ifeq ($(OSNAME),Android)
+
+# cross-compiled with the NDK, see build_android.sh in the root directory
+ifeq ($(SDL2),)
+ERROR=make_error
+ERROR_MSG=Set SDL2 to an SDL2 source tree built for Android (build_android.sh does this)
+endif
+# with the PIM apps, which the dock's hard buttons launch
+BASE_MODULES=pilrc prcbuild libpit lua libpumpkin libos BOOT Launcher Preferences DateBook AddressBook ToDoList MemoPad
+ifneq ($(UNICORN),)
+UNICORN_MODULE=UnicornArm
+endif
+EXTRA_MODULES=$(UNICORN_MODULE) liblsdl2 android
+
 else ifeq ($(OSNAME),Emscripten)
 
 EMCC=$(shell which emcc)

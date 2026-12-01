@@ -26,6 +26,12 @@ fi
 PATH="$(dirname "$SDL2_CONFIG"):$PATH"
 export PATH
 
+# objects from build_android.sh are cross-compiled: start over
+if [ -f bin/.platform ] && [ "$(cat bin/.platform)" = "android" ] && [ "$1" != "clean" ]; then
+  echo "Cleaning the previous Android build"
+  ./build_android.sh clean
+fi
+
 if [ -z "$UNICORN" ] && [ -f deps/unicorn-2.1.4/build/libunicorn.a ]; then
   UNICORN="$PWD/deps/unicorn-2.1.4"
 fi
