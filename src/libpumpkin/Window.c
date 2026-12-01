@@ -22,6 +22,7 @@ typedef struct {
   UInt16 backColor565;
   UInt16 textColor565;
   Boolean swapColors;
+  Boolean keepContents;
   UInt16 density, width, height, depth;
   UInt16 maxWidth, maxHeight,  maxDepth;
   WinHandle displayWindow;
@@ -660,12 +661,18 @@ void WinRestoreBits(WinHandle winHandle, Coord destX, Coord destY) {
   }
 }
 
+// Used when the input area opens or closes. Unlike a screen mode change,
+// this keeps what is on the display (an app that is not resize-aware does
+// not redraw it) and only clears the rows that become visible.
 void WinSetDisplayExtent(Coord extentX, Coord extentY) {
+  win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   UInt32 width, height;
 
   width = extentX;
   height = extentY;
+  module->keepContents = true;
   WinScreenMode(winScreenModeSet, &width, &height, NULL, NULL);
+  module->keepContents = false;
 }
 
 void WinGetDisplayExtent(Coord *extentX, Coord *extentY) {
@@ -3307,9 +3314,10 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
   win_module_t *module = (win_module_t *)pumpkin_get_local_storage(win_key);
   BitmapType *bmp;
   ColorTableType *colorTable = NULL;
-  Coord width, height;
-  UInt16 depth;
+  Coord width, height, oldHeight;
+  UInt16 depth, rowBytes;
   UInt8 *ram;
+  DrawStateType oldState;
   Err err = sysErrParamErr;
 
   switch (operation) {
@@ -3355,6 +3363,7 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
 
       if (depth <= module->maxDepth && width <= module->maxWidth && height <= module->maxHeight &&
          (depth != module->depth || width != module->width || height != module->height)) {
+        MemMove(&oldState, &module->drawState, sizeof(DrawStateType));
 
         switch (depth) {
           case 1:
@@ -3405,6 +3414,7 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
             module->legacyDepth = depth;
           }
 
+          oldHeight = module->height;
           module->width = width;
           module->height = height;
           module->depth = depth;
@@ -3419,8 +3429,18 @@ Err WinScreenMode(WinScreenModeOperation operation, UInt32 *widthP, UInt32 *heig
           //put4b((UInt8 *)colorTable - ram, (UInt8 *)bmp, BitmapV3FieldColorTable);
           put4b(ptr2addr(ram, colorTable), (UInt8 *)bmp, BitmapV3FieldColorTable);
 
-          UIColorResetTable(depth);
-          WinEraseWindow();
+          if (module->keepContents) {
+            // the app keeps its colours and drawing state too
+            MemMove(&module->drawState, &oldState, sizeof(DrawStateType));
+            if (module->height > oldHeight) {
+              // white (all ones for direct colour, index 0 for a palette)
+              BmpGetDimensions(bmp, NULL, NULL, &rowBytes);
+              MemSet((UInt8 *)BmpGetBits(bmp) + oldHeight * rowBytes, (module->height - oldHeight) * rowBytes, depth >= 16 ? 0xff : 0x00);
+            }
+          } else {
+            UIColorResetTable(depth);
+            WinEraseWindow();
+          }
 
           pumpkin_dirty_region_mode(dirtyRegionReset);
           WinDirtyRegion(module->displayWindow, 0, 0, module->width-1, module->height-1);
