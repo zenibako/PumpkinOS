@@ -249,6 +249,7 @@ void pumpkin_set_window(window_t *w, int width, int height, int full_height);
 void pumpkin_get_window(int *width, int *height);
 void pumpkin_set_mode(int mode, int dia, int depth);
 int pumpkin_get_mode(void);
+int pumpkin_is_root_launcher(void);
 void pumpkin_set_abgr(int abgr);
 void pumpkin_set_display(int ptr, int width, int height);
 void pumpkin_set_input(int num, int width, int height);

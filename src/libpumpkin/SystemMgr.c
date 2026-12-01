@@ -135,7 +135,7 @@ static Boolean SysLaunchHardButtonApp(WChar chr) {
 
   debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button launches '%s'", screator);
   if (pumpkin_get_mode() == 1) {
-    if (pumpkin_get_app_creator() == 'lnch') {
+    if (pumpkin_is_root_launcher()) {
       // from the Launcher, like tapping the app's icon
       SysAppLaunch(cardNo, dbID, sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp, sysAppLaunchCmdNormalLaunch, NULL, &result);
     } else {
@@ -159,7 +159,7 @@ Boolean SysHandleEvent(EventPtr eventP) {
   switch (eventP->eType) {
     case keyDownEvent:
       if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask) &&
-          pumpkin_get_mode() == 1 && pumpkin_get_app_creator() == 'lnch') {
+          pumpkin_is_root_launcher()) {
         // Home in the Launcher stays there: in single app mode quitting the
         // Launcher would shut PumpkinOS down
         handled = true;

@@ -252,6 +252,7 @@ typedef struct {
   int width, height, full_height;
   int density, depth, hdepth, mono;
   LocalID pending_switch;
+  UInt32 launcher_creator;
   int dia_trim;
   int native_keyboard;
   int fullrefresh;
@@ -1226,6 +1227,14 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
       }
     }
   }
+}
+
+// Single app mode: true when the running app is the launcher PumpkinOS
+// started with (the configured one, not necessarily 'lnch'). Quitting it
+// shuts PumpkinOS down.
+int pumpkin_is_root_launcher(void) {
+  return pumpkin_module.mode == 1 && pumpkin_module.launcher_creator != 0 &&
+         pumpkin_get_app_creator() == pumpkin_module.launcher_creator;
 }
 
 int pumpkin_get_mode(void) {
@@ -2603,6 +2612,7 @@ int pumpkin_launcher(char *name, int width, int height) {
   if (pumpkin_local_init(0, 0, texture, 0, name, width, height, 0, 0, 0, 0xffff, 0, 0) == 0) {
     dbID = DmFindDatabase(0, name);
     DmDatabaseInfo(0, dbID, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &creator);
+    pumpkin_module.launcher_creator = creator;
 
     task = (pumpkin_task_t *)thread_get(task_key);
     if (ErrSetJump(task->jmpbuf) != 0) {
@@ -3174,12 +3184,14 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   launch_request_t request;
   char name[dmDBNameLength];
+  LocalID pending;
   int r = -1;
 
   debug(DEBUG_INFO, PUMPKINOS, "SysAppLaunch dbID 0x%08X flags 0x%04X cmd %d param %p", dbID, launchFlags, cmd, cmdPBP);
 
   if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
     if (!task || (task && dbID != task->dbID) || (launchFlags & sysAppLaunchFlagFork)) {
+      pending = pumpkin_module.pending_switch;
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
       // single app mode: an app asked for a switch to another app while it
@@ -3193,8 +3205,10 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
         }
       }
       // a hard button pressed in an app run as a subroutine only quits it:
-      // the switch must not wait for some later app to quit
-      if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = 0;
+      // the switch must not wait for some later app to quit. A switch the
+      // caller asked for before this launch (a notify launch while a hard
+      // button switch is pending) is kept.
+      if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = pending;
     } else {
       debug(DEBUG_INFO, PUMPKINOS, "calling self with launchCode %d", cmd);
       sys_memset(&request, 0, sizeof(launch_request_t));
