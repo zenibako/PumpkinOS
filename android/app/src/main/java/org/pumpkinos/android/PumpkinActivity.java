@@ -96,18 +96,31 @@ public class PumpkinActivity extends SDLActivity {
             return false;
         }
 
+        if (drop) {
+            // each received file gets its own folder, so a file whose drop
+            // event is still pending is never overwritten or deleted. Folders
+            // older than a minute were copied into PumpkinOS already.
+            File[] old = dir.listFiles();
+            if (old != null) {
+                long cutoff = System.currentTimeMillis() - 60000;
+                for (File d : old) {
+                    if (d.lastModified() < cutoff) {
+                        File[] files = d.listFiles();
+                        if (files != null) {
+                            for (File f : files) f.delete();
+                        }
+                        d.delete();
+                    }
+                }
+            }
+            dir = new File(dir, Long.toString(System.nanoTime()));
+        }
+
         byte[] header = new byte[78];
         String name;
         File tmp = new File(dir, ".incoming");
         try {
             dir.mkdirs();
-            if (drop) {
-                // files received earlier were copied into PumpkinOS already
-                File[] old = dir.listFiles();
-                if (old != null) {
-                    for (File f : old) f.delete();
-                }
-            }
             try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {
                 if (in == null) {
                     throw new IOException("no data");
