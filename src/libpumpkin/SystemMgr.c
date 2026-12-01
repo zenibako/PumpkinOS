@@ -579,13 +579,20 @@ Err SysSetOrientationTriggerState(UInt16 triggerState) {
   return sysOrientationTriggerDisabled;
 }
 
+// plugged in, unless the host reports a battery that is not charging
+static Boolean host_plugged_in(void) {
+  int plugged;
+
+  return sys_get_battery(&plugged) < 0 || plugged;
+}
+
 UInt16 SysBatteryInfo(Boolean set, UInt16 *warnThresholdP, UInt16 *criticalThresholdP, Int16 *maxTicksP, SysBatteryKind *kindP, Boolean *pluggedIn, UInt8 *percentP) {
   if (!set) {
     if (warnThresholdP) *warnThresholdP = 320;
     if (criticalThresholdP) *criticalThresholdP = 300;
     if (maxTicksP) *maxTicksP = 0; // XXX what is this ?
     if (kindP) *kindP = sysBatteryKindLiIon;
-    if (pluggedIn) *pluggedIn = true;
+    if (pluggedIn) *pluggedIn = host_plugged_in();
     if (percentP) *percentP = pumpkin_get_battery();
   }
 
@@ -598,7 +605,7 @@ UInt16 SysBatteryInfoV20(Boolean set, UInt16 *warnThresholdP, UInt16 *criticalTh
     if (criticalThresholdP) *criticalThresholdP = 300;
     if (maxTicksP) *maxTicksP = 0; // XXX what is this ?
     if (kindP) *kindP = sysBatteryKindLiIon;
-    if (pluggedIn) *pluggedIn = true;
+    if (pluggedIn) *pluggedIn = host_plugged_in();
   }
 
   return 370;

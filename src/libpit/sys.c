@@ -454,6 +454,18 @@ A name starts with an ISO 639-1 lowercase two-letter language code, or an ISO 63
 Optionally, a dot . follows the name of the character encoding such as UTF-8, or ISO-8859-1, and the @ sign followed by the name of a variant. For example, the name en_IE.UTF-8@euro describes the setup for an English system for Ireland with UTF-8 character encoding, and the Euro as the currency symbol.
 */
 
+static volatile int host_battery = -1, host_plugged = 0;
+
+void sys_set_battery(int level, int plugged) {
+  host_plugged = plugged;
+  host_battery = level;
+}
+
+int sys_get_battery(int *plugged) {
+  if (plugged) *plugged = host_plugged;
+  return host_battery;
+}
+
 int sys_country(char *country, int len) {
   int r = -1;
 

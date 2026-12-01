@@ -5190,7 +5190,12 @@ void pumpkin_set_battery(int level) {
 }
 
 int pumpkin_get_battery(void) {
-  int level = 0;
+  int level;
+
+  // a level from the host (Android) wins over the default
+  if ((level = sys_get_battery(NULL)) >= 0) {
+    return level;
+  }
 
   if (mutex_lock(mutex) == 0) {
     level = pumpkin_module.battery;

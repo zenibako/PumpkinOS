@@ -6,8 +6,16 @@
 
 #include <stdlib.h>
 #include <unistd.h>
+#include <jni.h>
 
 #include "main.h"
+#include "sys.h"
+
+// PumpkinActivity forwards the phone's battery level (ACTION_BATTERY_CHANGED)
+__attribute__((visibility("default")))
+void Java_org_pumpkinos_android_PumpkinActivity_nativeSetBattery(JNIEnv *env, jclass cls, jint level, jboolean plugged) {
+  sys_set_battery(level, plugged ? 1 : 0);
+}
 
 __attribute__((visibility("default")))
 int SDL_main(int argc, char *argv[]) {

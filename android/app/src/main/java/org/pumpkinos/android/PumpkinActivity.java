@@ -1,7 +1,12 @@
 package org.pumpkinos.android;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -33,10 +38,50 @@ public class PumpkinActivity extends SDLActivity {
         "vfs/app_storage/", "vfs/app_registry/", "vfs/app_card/", "vfs/app_data/", "registry/"
     };
 
+    // the phone's battery level for PumpkinOS (Launcher gauge, SysBatteryInfo)
+    private static native void nativeSetBattery(int level, boolean plugged);
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            sendBattery(intent);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         installFiles();
         super.onCreate(savedInstanceState);
+        // sticky: the current state is delivered right away, then each change
+        sendBattery(registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+    }
+
+    @Override
+    protected void onDestroy() {
+        try {
+            unregisterReceiver(batteryReceiver);
+        } catch (IllegalArgumentException e) {
+            // not registered
+        }
+        super.onDestroy();
+    }
+
+    private static void sendBattery(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        if (level < 0 || scale <= 0) {
+            return;
+        }
+        boolean plugged = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+        try {
+            nativeSetBattery(level * 100 / scale, plugged);
+        } catch (UnsatisfiedLinkError e) {
+            // libmain.so did not load (SDLActivity shows an error then)
+        }
     }
 
     @Override

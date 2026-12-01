@@ -143,6 +143,11 @@ char *sys_getenv(char *name);
 
 int sys_country(char *country, int len);
 
+// Battery level of the host in percent, set by the platform layer (Android);
+// -1 when the host gives none. plugged is 1 while it is charging.
+void sys_set_battery(int level, int plugged);
+int sys_get_battery(int *plugged);
+
 int sys_language(char *language, int len);
 
 uint32_t sys_get_pid(void);
