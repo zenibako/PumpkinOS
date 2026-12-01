@@ -3906,7 +3906,11 @@ int pumpkin_sys_event(void) {
       case WINDOW_BUTTONDOWN:
         if (pumpkin_module.dia) {
           pumpkin_module.wp->status(pumpkin_module.w, &pumpkin_module.lastX, &pumpkin_module.lastY, &tmp);
-          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 1) == 0) break;
+          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 1) == 0) {
+            // the input area changed (a button highlight): show it now
+            pumpkin_module.render = 1;
+            break;
+          }
         }
 
         if (pumpkin_module.taskbar && pumpkin_module.taskbar_enabled) {
@@ -3948,7 +3952,11 @@ int pumpkin_sys_event(void) {
       case WINDOW_BUTTONUP:
         if (pumpkin_module.dia) {
           pumpkin_module.wp->status(pumpkin_module.w, &pumpkin_module.lastX, &pumpkin_module.lastY, &tmp);
-          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 0) == 0) break;
+          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 0) == 0) {
+            // the input area changed (a button highlight): show it now
+            pumpkin_module.render = 1;
+            break;
+          }
         }
 
         if (pumpkin_module.taskbar && pumpkin_module.taskbar_enabled) {

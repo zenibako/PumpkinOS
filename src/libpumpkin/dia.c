@@ -42,6 +42,7 @@ struct dia_t {
   window_provider_t *wp;
   window_t *w;
   int first, mode, sel;
+  int pressed; // highlighted dock or toolbar button, or -1
   int width, height;
   int graffiti_height;
   int alpha_width;
@@ -192,6 +193,38 @@ static void dia_invert_key(dia_t *dia, int i) {
   update_area(dia, &rect, dia->height - dia->graffiti_height);
 }
 
+// A pressed dock or toolbar button is shown inverted until the pen is
+// lifted. Pressed buttons are coded as PRESS_xxx + index. The highlight is
+// taken off the button that was pressed, wherever the pen is lifted, so
+// a finger that slides off the button doesn't leave it (or a second one)
+// inverted.
+#define PRESS_TOOLBAR 0x100
+#define PRESS_HARD    0x200
+#define PRESS_UPDOWN  0x300
+
+static void dia_invert_pressed(dia_t *dia, int code) {
+  int i = code & 0xff;
+
+  switch (code & 0xf00) {
+    case PRESS_TOOLBAR: dia_invert_button(dia, i); break;
+    case PRESS_HARD:    dia_invert_hard_button(dia, i); break;
+    case PRESS_UPDOWN:  dia_invert_updown_button(dia, i); break;
+  }
+}
+
+static void dia_press(dia_t *dia, int code) {
+  if (dia->pressed != -1) dia_invert_pressed(dia, dia->pressed);
+  dia_invert_pressed(dia, code);
+  dia->pressed = code;
+}
+
+static void dia_release(dia_t *dia) {
+  if (dia->pressed != -1) {
+    dia_invert_pressed(dia, dia->pressed);
+    dia->pressed = -1;
+  }
+}
+
 dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl, int trim) {
   dia_t *dia = NULL;
   RGBColorType fg, bg;
@@ -201,6 +234,7 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
   if ((dia = xcalloc(1, sizeof(dia_t))) != NULL) {
     dia->wp = wp;
     dia->w = w;
+    dia->pressed = -1;
     dia->dbl = dbl;
     dia->width = DIA_WIDTH;
     dia->height = DIA_HEIGHT;
@@ -526,20 +560,28 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
   uint32_t aux;
   int i, c, glyph, r = -1;
 
+  if (!down && dia->pressed != -1) {
+    // the pen was lifted: the pressed button is drawn normal again
+    dia_release(dia);
+    r = 0;
+  }
+
   if (y >= (dia->height - dia->button_height) && y < dia->height && x >= 3 && x < dia->width - 2) {
     // hard button area
     i = (x - 3) / dia->button_width;
 
-    switch (i) {
-      case ICON_HARD1:
-      case ICON_HARD2:
-      case ICON_HARD3:
-      case ICON_HARD4:
-        dia_invert_hard_button(dia, i);
-        break;
-      case ICON_UPDOWN:
-        dia_invert_updown_button(dia, y < dia->height - dia->button_height / 2 ? 0 : 1);
-        break;
+    if (down) {
+      switch (i) {
+        case ICON_HARD1:
+        case ICON_HARD2:
+        case ICON_HARD3:
+        case ICON_HARD4:
+          dia_press(dia, PRESS_HARD + i);
+          break;
+        case ICON_UPDOWN:
+          dia_press(dia, PRESS_UPDOWN + (y < dia->height - dia->button_height / 2 ? 0 : 1));
+          break;
+      }
     }
 
     if (down) {
@@ -610,14 +652,16 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
     // taskbar area
     i = x / dia->icon_width;
 
-    switch (i) {
-      case ICON_HOME:
-      case ICON_MENU:
-      case ICON_FIND:
-      case ICON_KBD:
-      case ICON_UP_DOWN:
-        dia_invert_button(dia, i);
-        break;
+    if (down) {
+      switch (i) {
+        case ICON_HOME:
+        case ICON_MENU:
+        case ICON_FIND:
+        case ICON_KBD:
+        case ICON_UP_DOWN:
+          dia_press(dia, PRESS_TOOLBAR + i);
+          break;
+      }
     }
 
     if (down) {
