@@ -1020,6 +1020,29 @@ static int libsdl_window_render(window_t *_window) {
   return r;
 }
 
+#if defined(ANDROID)
+// The fullscreen display is scaled 1.5x, where every second host pixel
+// samples exactly on the edge between two texels, and the GPU rounds those
+// ties inconsistently. A quarter texel shift moves every sample off an
+// edge, so each source pixel is always 1 or 2 host pixels in a fixed
+// 1-2-1-2 pattern.
+static int render_copy(libsdl_window_t *window, SDL_Texture *t, const SDL_Rect *src, const SDL_Rect *dst) {
+  SDL_FRect fdst;
+
+  if (!window->fullscreen) {
+    return SDL_RenderCopy(window->renderer, t, src, dst);
+  }
+  fdst.x = dst->x + 0.25f;
+  fdst.y = dst->y + 0.25f;
+  fdst.w = dst->w;
+  fdst.h = dst->h;
+
+  return SDL_RenderCopyF(window->renderer, t, src, &fdst);
+}
+#else
+#define render_copy(window, t, src, dst) SDL_RenderCopy((window)->renderer, t, src, dst)
+#endif
+
 static int libsdl_window_erase(window_t *_window, uint32_t bg) {
   libsdl_window_t *window;
   int r = -1;
@@ -1163,7 +1186,7 @@ static int libsdl_window_draw_texture_rect(window_t *_window, texture_t *texture
     dst.h = h * window->yfactor;
 
     //r = SDL_RenderCopyEx(window->renderer, texture->t, &src, &dst, 0, NULL, SDL_FLIP_NONE);
-    r = SDL_RenderCopy(window->renderer, texture->t, &src, &dst);
+    r = render_copy(window, texture->t, &src, &dst);
 
     if (r != 0)  {
       debug(DEBUG_ERROR, "SDL", "SDL_RenderCopy failed");
@@ -1188,7 +1211,7 @@ static int libsdl_window_draw_texture(window_t *_window, texture_t *texture, int
     dst.h = texture->height * window->yfactor;
 
     //r = SDL_RenderCopyEx(window->renderer, texture->t, NULL, &dst, 90, &center, SDL_FLIP_NONE);
-    r = SDL_RenderCopy(window->renderer, texture->t, NULL, &dst);
+    r = render_copy(window, texture->t, NULL, &dst);
 
     if (r != 0)  {
       debug(DEBUG_ERROR, "SDL", "SDL_RenderCopy failed");
