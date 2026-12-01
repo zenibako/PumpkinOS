@@ -158,7 +158,12 @@ Boolean SysHandleEvent(EventPtr eventP) {
 
   switch (eventP->eType) {
     case keyDownEvent:
-      if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask)) {
+      if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask) &&
+          pumpkin_get_mode() == 1 && pumpkin_get_app_creator() == 'lnch') {
+        // Home in the Launcher stays there: in single app mode quitting the
+        // Launcher would shut PumpkinOS down
+        handled = true;
+      } else if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask)) {
         debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent vchrLaunch -> appStopEvent");
         MemSet(&appStop, sizeof(EventType), 0);
         appStop.eType = appStopEvent;

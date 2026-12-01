@@ -230,6 +230,10 @@ static int libsdl_init_video(void) {
   int flags, i, n, r = -1;
  
   flags = SDL_INIT_VIDEO;
+#if defined(ANDROID)
+  // deliver Back as a key (Palm Home, see map_key) instead of closing the app
+  SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
 #ifdef SDL_OPENGL
   flags |= SDL_VIDEO_OPENGL;
 #endif
@@ -358,6 +362,10 @@ static int map_key(libsdl_window_t *window, SDL_Event *ev) {
           case SDLK_PAGEUP: key = WINDOW_KEY_PGUP; break;
           case SDLK_PAGEDOWN: key = WINDOW_KEY_PGDOWN; break;
           case SDLK_HOME: key = WINDOW_KEY_HOME; break;
+#if defined(ANDROID)
+          // Android's Back works like the Palm Home button
+          case SDLK_AC_BACK: key = WINDOW_KEY_HOME; break;
+#endif
 #if defined(DARWIN)
           case SDLK_END: key = WINDOW_KEY_F9; break; // End is the 5-way Select button
 #else
