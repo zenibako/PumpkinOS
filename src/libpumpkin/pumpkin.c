@@ -3089,8 +3089,9 @@ static const struct {
   UInt32 creator;
   uint8_t glyphs[GAME_NUM];
 } known_games[] = {
-  // Tetris Classic 1.22 (Handmark): its Key Configuration defaults
-  { 'pXtc', { GLYPH_LEFT, GLYPH_ROTATE_LEFT, GLYPH_PAUSE, GLYPH_DROP, GLYPH_ROTATE_RIGHT, GLYPH_RIGHT } },
+  // Tetris Classic 1.22 (Handmark): its Key Configuration defaults. Up
+  // (pause) and down (drop) keep their arrows: the game says "press up".
+  { 'pXtc', { GLYPH_LEFT, GLYPH_ROTATE_LEFT, 0, 0, GLYPH_ROTATE_RIGHT, GLYPH_RIGHT } },
   { 0, { 0 } }
 };
 
