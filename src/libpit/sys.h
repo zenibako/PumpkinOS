@@ -137,9 +137,16 @@ int sys_gmtime(const uint64_t *t, sys_tm_t *tm);
 
 int sys_timeofday(sys_timeval_t *tv);
 
+int sys_timezone(int *zone, int *dst);
+
 char *sys_getenv(char *name);
 
 int sys_country(char *country, int len);
+
+// Battery level of the host in percent, set by the platform layer (Android);
+// -1 when the host gives none. plugged is 1 while it is charging.
+void sys_set_battery(int level, int plugged);
+int sys_get_battery(int *plugged);
 
 int sys_language(char *language, int len);
 

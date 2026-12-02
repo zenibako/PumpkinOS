@@ -21,7 +21,9 @@ typedef struct {
   int pe;
   script_ref_t obj;
   int width, height, density, hdepth, depth, abgr, mono, xfactor, yfactor, rotate;
-  int software, fullscreen, fullrefresh, dia, taskbar, mode, osversion;
+  int software, fullscreen, fullrefresh, dia, diafolded, diatrim, taskbar, mode, osversion;
+  char buttons[MAX_STR];
+  int nativekbd;
   char launcher[MAX_STR];
   char driver[MAX_STR];
   window_provider_t *wp;
@@ -195,6 +197,27 @@ static void choose_launcher(libos_t *data) {
   }
 }
 
+// "buttons": the creators of the apps hard buttons 1 to 4 launch, separated
+// by spaces, e.g. "date addr todo memo"; "-" leaves a button unchanged.
+static void libos_set_buttons(char *s) {
+  static const SystemPreferencesChoice choice[] = {
+    prefHard1CharAppCreator, prefHard2CharAppCreator, prefHard3CharAppCreator, prefHard4CharAppCreator
+  };
+  UInt32 creator;
+  int i, n;
+
+  for (i = 0; i < 4 && s && *s; i++) {
+    while (*s == ' ' || *s == ',') s++;
+    for (n = 0; s[n] && s[n] != ' ' && s[n] != ','; n++);
+    if (n == 4) {
+      pumpkin_s2id(&creator, s);
+      PrefSetPreference(choice[i], creator);
+      debug(DEBUG_INFO, PUMPKINOS, "hard button %d launches '%.4s'", i + 1, s);
+    }
+    s += n;
+  }
+}
+
 static int libos_action(void *arg) {
   libos_t *data;
   int encoding, height = 0;
@@ -203,7 +226,7 @@ static int libos_action(void *arg) {
 
   if (data->wp) {
     encoding = data->hdepth == 16 ? ENC_RGB565 : ENC_RGBA;
-    height = data->dia ? ((data->height - BUTTONS_HEIGHT) * 2) / 3 : data->height;
+    height = data->dia ? ((data->height - (BUTTONS_HEIGHT - data->diatrim)) * 2) / 3 : data->height;
     debug(DEBUG_INFO, PUMPKINOS, "creating %dx%d window, encoding %d", data->width, data->height, encoding);
 
     if ((data->w = data->wp->create(encoding, &data->width, &data->height, data->xfactor, data->yfactor, data->rotate,
@@ -225,14 +248,28 @@ static int libos_action(void *arg) {
   pumpkin_set_depth(data->depth);
 
   debug(DEBUG_INFO, PUMPKINOS, "deploying applications");
-  pumpkin_deploy_files("/app_install", NULL, NULL);
+  {
+    // PumpkinOS's own apps (installed again after an update) are not
+    // reported; files the host received (Android's "Open with" while
+    // PumpkinOS was not running) are, and the Launcher confirms them
+    char msg[256];
+    pumpkin_deploy_files("/app_install", NULL, NULL);
+    pumpkin_deploy_message(msg, sizeof(msg));
+    pumpkin_deploy_files("/app_receive", NULL, NULL);
+  }
   pumpkin_init_misc();
+  libos_set_buttons(data->buttons);
   pumpkin_load_plugins();
 
   pumpkin_set_secure(data->secure);
   pumpkin_set_mono(data->mono);
   pumpkin_set_abgr(data->abgr);
+  pumpkin_set_dia_trim(data->diatrim);
+  pumpkin_set_native_keyboard(data->nativekbd);
   pumpkin_set_mode(data->mode, data->dia, data->hdepth);
+  if (data->dia) {
+    pumpkin_dia_init_state(data->diafolded);
+  }
   pumpkin_set_spawner(thread_get_handle());
   pumpkin_set_fullrefresh(data->fullrefresh);
   pumpkin_set_obj(data->pe, data->obj);
@@ -261,9 +298,9 @@ static int libos_action(void *arg) {
 
 typedef enum {
   PARAM_WIDTH = 1, PARAM_HEIGHT, PARAM_DENSITY, PARAM_HDEPTH, PARAM_DEPTH, PARAM_ABGR, PARAM_XFACTOR, PARAM_YFACTOR, PARAM_ROTATE,
-  PARAM_FULLSCREEN, PARAM_DIA, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
+  PARAM_FULLSCREEN, PARAM_DIA, PARAM_DIAFOLDED, PARAM_DIATRIM, PARAM_TASKBAR, PARAM_MODE, PARAM_SOFTWARE, PARAM_FULLREFRESH,
   PARAM_DRIVER, PARAM_LAUNCHER, PARAM_OSVERSION, PARAM_DEVICEID, PARAM_COMPANYID, PARAM_HOTSYNCID, PARAM_LOGTRAP, PARAM_LOGSCR,
-  PARAM_IMMEDIATE, PARAM_OPENGL, PARAM_HACKS
+  PARAM_IMMEDIATE, PARAM_OPENGL, PARAM_HACKS, PARAM_BUTTONS, PARAM_NATIVEKBD
 } param_id_t;
 
 typedef struct {
@@ -284,6 +321,8 @@ static param_t params[] = {
   { PARAM_ROTATE,       SCRIPT_ARG_INTEGER, "rotate"       },
   { PARAM_FULLSCREEN,   SCRIPT_ARG_BOOLEAN, "fullscreen"   },
   { PARAM_DIA,          SCRIPT_ARG_BOOLEAN, "dia"          },
+  { PARAM_DIAFOLDED,    SCRIPT_ARG_BOOLEAN, "dia_folded"   },
+  { PARAM_DIATRIM,      SCRIPT_ARG_INTEGER, "dia_trim"     },
   { PARAM_TASKBAR,      SCRIPT_ARG_BOOLEAN, "taskbar"      },
   { PARAM_MODE,         SCRIPT_ARG_INTEGER, "mode"         },
   { PARAM_SOFTWARE,     SCRIPT_ARG_BOOLEAN, "software"     },
@@ -299,6 +338,8 @@ static param_t params[] = {
   { PARAM_IMMEDIATE,    SCRIPT_ARG_BOOLEAN, "immediate"    },
   { PARAM_OPENGL,       SCRIPT_ARG_BOOLEAN, "opengl"       },
   { PARAM_HACKS,        SCRIPT_ARG_LSTRING, "hacks"        },
+  { PARAM_BUTTONS,      SCRIPT_ARG_LSTRING, "buttons"      },
+  { PARAM_NATIVEKBD,    SCRIPT_ARG_BOOLEAN, "android_keyboard" },
   { 0, 0, NULL }
 };
 
@@ -353,6 +394,8 @@ static int libos_start(int pe) {
             case PARAM_ROTATE:       data->rotate        = v.value.i; break;
             case PARAM_FULLSCREEN:   data->fullscreen    = v.value.i; break;
             case PARAM_DIA:          data->dia           = v.value.i; break;
+            case PARAM_DIAFOLDED:    data->diafolded     = v.value.i; break;
+            case PARAM_DIATRIM:      data->diatrim       = v.value.i; break;
             case PARAM_TASKBAR:      data->taskbar       = v.value.i; break;
             case PARAM_MODE:         data->mode          = v.value.i; break;
             case PARAM_SOFTWARE:     data->software      = v.value.i; break;
@@ -361,6 +404,11 @@ static int libos_start(int pe) {
             case PARAM_DRIVER:
               sys_memset(data->driver, 0, MAX_STR);
               sys_strncpy(data->driver, v.value.l.s, v.value.l.n < MAX_STR ? v.value.l.n : MAX_STR);
+              break;
+            case PARAM_NATIVEKBD:    data->nativekbd     = v.value.i; break;
+            case PARAM_BUTTONS:
+              sys_memset(data->buttons, 0, MAX_STR);
+              sys_strncpy(data->buttons, v.value.l.s, v.value.l.n < MAX_STR-1 ? v.value.l.n : MAX_STR-1);
               break;
             case PARAM_LAUNCHER:
               sys_memset(data->launcher, 0, MAX_STR);
@@ -392,7 +440,12 @@ static int libos_start(int pe) {
         data->width = data->density == kDensityDouble ?  APP_SCREEN_WIDTH : APP_SCREEN_WIDTH / 2;
       }
       if (data->dia || data->height == 0) {
-        data->height = data->dia ? (data->width * 3 ) / 2 + BUTTONS_HEIGHT : data->width;
+        // dia_trim takes that many blank rows out of the button row, for an
+        // exact scale on the host screen (e.g. 532 = 800 / 1.5 on Android)
+        // (at most half the button row, which is half as tall at low density)
+        int maxtrim = data->density == kDensityDouble ? BUTTONS_HEIGHT / 2 : BUTTONS_HEIGHT / 4;
+        if (data->diatrim < 0 || data->diatrim > maxtrim || (data->diatrim & 1)) data->diatrim = 0;
+        data->height = data->dia ? (data->width * 3 ) / 2 + BUTTONS_HEIGHT - data->diatrim : data->width;
       }
     }
 

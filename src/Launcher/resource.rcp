@@ -27,6 +27,11 @@ BEGIN
     MENUITEM "Files"        fileCmd     "F"
     MENUITEM "Tasks"        taskCmd     "T"
   END
+
+  PULLDOWN "App"
+  BEGIN
+    MENUITEM "Delete..."    deleteDlgCmd "D"
+  END
 END
 
 MENU ReducedMainMenu
@@ -43,6 +48,11 @@ BEGIN
     MENUITEM "App. list"    appSmallCmd "L"
     MENUITEM "Databases"    dbCmd       "D"
     MENUITEM "Files"        fileCmd     "F"
+  END
+
+  PULLDOWN "App"
+  BEGIN
+    MENUITEM "Delete..."    deleteDlgCmd "D"
   END
 END
 
@@ -307,6 +317,7 @@ BEGIN
 END
 
 ALERT QuestionAlert
+DEFAULTBUTTON 1
 CONFIRMATION
 BEGIN
   TITLE "Confirmation"
@@ -418,3 +429,16 @@ END
 
 HEX "wind" ID 1 
   0x02 0x80 0x01 0xE0
+
+FORM DeleteForm 2 2 156 156
+USABLE
+MODAL
+SAVEBEHIND
+DEFAULTBTNID doneBtn
+BEGIN
+  TITLE "Delete"
+  LABEL "Delete application:" AUTOID AT (4 15) FONT 1
+  LIST "" ID deleteLst AT (4 29 148 99) VISIBLEITEMS 9 FONT 0
+  BUTTON "Done" ID doneBtn AT (4 139 AUTO AUTO)
+  BUTTON "Delete..." ID deleteBtn AT (PREVRIGHT+6 PREVTOP AUTO AUTO)
+END

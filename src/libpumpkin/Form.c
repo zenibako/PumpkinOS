@@ -1748,6 +1748,11 @@ static UInt16 FrmDoDialogResponse(FormType *formP, Int32 timeout, UInt16 fieldID
             }
             break;
           case appStopEvent:
+            // as on Palm OS: the dialog returns its default button and the
+            // appStopEvent goes back on the queue, so the app quits (Home
+            // must leave the app, not press the dialog's first button)
+            buttonID = formP->defaultButton;
+            EvtAddEventToQueue(&event);
             stop = true;
             break;
           default:

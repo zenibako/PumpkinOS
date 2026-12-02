@@ -8,6 +8,7 @@
 #define EditImgForm     1008
 #define RegistryForm    1009
 #define AboutForm       1010
+#define DeleteForm      1011
 
 #define MainMenu           1001
 #define ReducedMainMenu    1002
@@ -130,5 +131,11 @@
 #define delCmd     11
 #define forkCmd    12
 #define killCmd    13
+#define deleteDlgCmd 14
 
 #define fakeMonoFont 128
+
+// DeleteForm
+#define deleteLst  1040
+#define deleteBtn  1041
+#define doneBtn    1042

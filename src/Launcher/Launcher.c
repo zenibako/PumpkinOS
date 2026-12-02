@@ -46,7 +46,7 @@
 #define BLACK   1
 #define WHITE   0
 
-#define BATTERY_WIDTH 40
+#define BATTERY_WIDTH 48  // battery and "100%"
 
 // When DIA is closed: Title (15) + 6*35 + Taskbar (15) = 240 = 160 + 80
 
@@ -106,7 +106,10 @@ typedef struct {
   char title[MAX_NAME];
   Boolean finish, top, deploy, reload;
   Int16 lastMinute;
+  Int16 lastBattery;
   RectangleType gadRect, sclRect;
+  RectangleType gadRect0, sclRect0; // as in the form resource (160x160)
+  Boolean haveRect0;
   UInt32 filterDbType, filterCreator, filterResType, filterId;
   Boolean filterRsrc;
   LocalID dbID;
@@ -144,6 +147,8 @@ static const dynamic_form_item_t rsrcFilterItems[] = {
 
 static Boolean ItemsGadgetCallback(FormGadgetTypeInCallback *gad, UInt16 cmd, void *param);
 static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title);
+static void LauncherReturned(launcher_data_t *data);
+static void ScrollIcons(Boolean down);
 
 static void ErrorDialog(char *msg, Err err, UInt16 num) {
   char cod[64], s[8];
@@ -1053,6 +1058,7 @@ static void refresh(FormPtr frm, launcher_data_t *data) {
   Int16 cols, rows, totalRows;
 
   data->topItem = 0;
+  data->lastTopItem = -1;
   objIndex = FrmGetObjectIndex(frm, iconsGad);
   gad = (FormGadgetTypeInCallback *)FrmGetObjectPtr(frm, objIndex);
   ItemsGadgetCallback(gad, formGadgetDrawCmd, NULL);
@@ -1068,6 +1074,9 @@ static void refresh(FormPtr frm, launcher_data_t *data) {
     SclSetScrollBar(scl, 0, 0, totalRows - rows, (totalRows - rows) >= rows ? rows - 1 : totalRows - rows);
     FrmShowObject(frm, objIndex);
   } else {
+    // an empty range, so the page keys can't move a hidden scroll bar
+    scl = (ScrollBarType *)FrmGetObjectPtr(frm, objIndex);
+    SclSetScrollBar(scl, 0, 0, 0, 0);
     FrmHideObject(frm, objIndex);
   }
 }
@@ -1723,6 +1732,7 @@ static Boolean ItemsGadgetCallback(FormGadgetTypeInCallback *gad, UInt16 cmd, vo
               if (data->item[i].type == sysFileTApplication) {
                 flags = sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp;
                 SysAppLaunchEx(0, data->item[i].dbID, flags, sysAppLaunchCmdNormalLaunch, NULL, &result, data->item[i].pilot_main);
+                LauncherReturned(data);
               } else if (data->item[i].type == sysFileTpqa) {
                 if (DmGetNextDatabaseByTypeCreator(true, &searchState, sysFileTApplication, sysFileCClipper, true, &cardNo, &dbID) == errNone) {
                   SysAppLaunchCmdOpenDBType param;
@@ -2136,39 +2146,57 @@ static void LauncherAboutForm(UInt16 formId) {
 
 static void DrawBattery(Boolean draw) {
 #if defined(ANDROID)
+  // A small battery in the middle of the title bar, black on white for E Ink:
+  // outlined body and terminal, filled in proportion to the charge, and the
+  // percentage next to it.
   FormType *frm;
-  RectangleType rect;
-  RGBColorType rgb, old;
+  RectangleType rect, area;
+  RGBColorType black, white, oldf, oldb, oldt;
+  FontID oldFont;
+  Coord x0, fill;
   UInt16 battery;
+  char buf[8];
 
   frm = FrmGetActiveForm();
   FrmGetFormBounds(frm, &rect);
+  x0 = (rect.extent.x - BATTERY_WIDTH) / 2;
+  RctSetRectangle(&area, x0 - 1, 1, BATTERY_WIDTH + 2, 11);
+
+  black.r = black.g = black.b = 0x00;
+  white.r = white.g = white.b = 0xff;
+  WinSetForeColorRGB(&black, &oldf);
+  WinSetBackColorRGB(&white, &oldb);
+  WinSetTextColorRGB(&black, &oldt);
+  WinEraseRectangle(&area, 0);
 
   if (draw) {
     battery = pumpkin_get_battery();
+    if (battery > 100) battery = 100;
 
-    rgb.r = 0x00;
-    rgb.g = 0x40;
-    rgb.b = 0xff;
-    WinSetBackColorRGB(&rgb, &old);
-    RctSetRectangle(&rect, (rect.extent.x - BATTERY_WIDTH) / 2, 4, (battery * BATTERY_WIDTH) / 100, 5);
-    WinEraseRectangle(&rect, 0);
+    // body 22x9 with a 2x3 terminal
+    WinDrawLine(x0, 2, x0 + 21, 2);
+    WinDrawLine(x0, 10, x0 + 21, 10);
+    WinDrawLine(x0, 2, x0, 10);
+    WinDrawLine(x0 + 21, 2, x0 + 21, 10);
+    RctSetRectangle(&rect, x0 + 22, 5, 2, 3);
+    WinDrawRectangle(&rect, 0);
 
-    if (rect.extent.x < BATTERY_WIDTH) {
-      rgb.r = 0x80;
-      rgb.g = 0x80;
-      rgb.b = 0x80;
-      WinSetBackColorRGB(&rgb, NULL);
-      rect.topLeft.x += rect.extent.x;
-      rect.extent.x = BATTERY_WIDTH - rect.extent.x;
-      WinEraseRectangle(&rect, 0);
+    // charge inside a 1 pixel white margin
+    fill = (battery * 18 + 50) / 100;
+    if (fill > 0) {
+      RctSetRectangle(&rect, x0 + 2, 4, fill, 5);
+      WinDrawRectangle(&rect, 0);
     }
-    WinSetBackColorRGB(&old, NULL);
 
-  } else {
-    RctSetRectangle(&rect, (rect.extent.x - BATTERY_WIDTH) / 2, 4, BATTERY_WIDTH, 5);
-    WinEraseRectangle(&rect, 0);
+    StrPrintF(buf, "%u%%", battery);
+    oldFont = FntSetFont(stdFont);
+    WinDrawChars(buf, StrLen(buf), x0 + 26, 1);
+    FntSetFont(oldFont);
   }
+
+  WinSetForeColorRGB(&oldf, NULL);
+  WinSetBackColorRGB(&oldb, NULL);
+  WinSetTextColorRGB(&oldt, NULL);
 #endif
 }
 
@@ -2189,16 +2217,57 @@ static void updateFilter(launcher_data_t *data, FormType *frm, Boolean visible) 
   }
 }
 
+// In single app mode SysAppLaunchEx returns only when the app has quit, and
+// no appRaiseEvent follows: the Launcher is on top again, so the clock and
+// battery must keep updating.
+static void LauncherReturned(launcher_data_t *data) {
+  if (pumpkin_get_mode() == 1) {
+    data->top = true;
+    data->lastMinute = -1;
+    data->lastBattery = -1;
+  }
+}
+
+// Scrolls the icons a page down or up, as the scroll bar's page arrows do.
+static void ScrollIcons(Boolean down) {
+  FormType *frm;
+  ScrollBarType *scl;
+  EventType sclEvent;
+  Int16 value, minValue, maxValue, pageSize, newValue;
+  UInt16 sclIndex;
+
+  if ((frm = FrmGetActiveForm()) == NULL) return;
+  if ((sclIndex = FrmGetObjectIndex(frm, iconsScl)) == frmInvalidObjectId) return;
+  if ((scl = FrmGetObjectPtr(frm, sclIndex)) == NULL) return;
+  SclGetScrollBar(scl, &value, &minValue, &maxValue, &pageSize);
+  if (pageSize < 1) pageSize = 1;
+  newValue = down ? value + pageSize : value - pageSize;
+  if (newValue > maxValue) newValue = maxValue;
+  if (newValue < minValue) newValue = minValue;
+  if (newValue == value) return;
+  SclSetScrollBar(scl, newValue, minValue, maxValue, pageSize);
+  MemSet(&sclEvent, sizeof(EventType), 0);
+  sclEvent.eType = sclRepeatEvent;
+  sclEvent.data.sclRepeat.scrollBarID = FrmObjectGetField(scl, frmScrollBarObj, FormScrollBarFieldId);
+  sclEvent.data.sclRepeat.pScrollBar = scl;
+  sclEvent.data.sclRepeat.value = value;
+  sclEvent.data.sclRepeat.newValue = newValue;
+  sclEvent.data.sclRepeat.time = TimGetTicks();
+  EvtAddEventToQueue(&sclEvent);
+}
+
 static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
   RectangleType rect;
   DateTimeType dt;
   UInt32 t, tf;
   UInt16 index;
   FontID old;
-  Boolean update;
+  Boolean update, batteryChanged;
+  Int16 battery;
   int i, len, width, max, ew, w;
 
   update = false;
+  batteryChanged = false;
   t = TimGetSeconds();
   TimSecondsToDateTime(t, &dt);
   if (dt.minute != data->lastMinute) {
@@ -2206,6 +2275,11 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
       update = true;
     }
     data->lastMinute = dt.minute;
+  }
+  battery = pumpkin_get_battery();
+  if (battery != data->lastBattery && MenuGetActiveMenu() == NULL) {
+    data->lastBattery = battery;
+    batteryChanged = true;
   }
 
   switch (data->mode) {
@@ -2219,23 +2293,25 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
         if (data->useTaskbar) {
           pumpkin_taskbar_update();
         }
+      } else if (batteryChanged) {
+        DrawBattery(true);
       }
       updateFilter(data, frm, false);
       break;
     case launcher_db:
       if (title) FrmSetTitle(frm, "Databases");
       updateFilter(data, frm, true);
-      if (update) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rsrc:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, true);
-      if (update) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rec:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, false);
-      if (update) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_file:
       if (title) {
@@ -2271,7 +2347,7 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
     case launcher_task:
       if (title) FrmSetTitle(frm, "Tasks");
       updateFilter(data, frm, false);
-      if (update) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
   }
 }
@@ -2533,10 +2609,124 @@ static void deleteApplication(launcher_item_t *item) {
   }
 }
 
+// The menu of the Launcher's current view.
+static UInt16 LauncherMenu(launcher_data_t *data) {
+  switch (data->mode) {
+    case launcher_app_small: return pumpkin_get_mode() == 0 ? AppListMenu : ReducedAppListMenu;
+    case launcher_task: return TaskMenu;
+    default: return pumpkin_get_mode() == 0 ? MainMenu : ReducedMainMenu;
+  }
+}
+
+// Page keys scroll the Delete dialog's list.
+static Boolean DeleteFormHandleEvent(EventType *event) {
+  FormType *frm;
+  ListType *lst;
+  Int16 n, sel;
+
+  if (event->eType == keyDownEvent &&
+      (event->data.keyDown.chr == vchrPageUp || event->data.keyDown.chr == vchrPageDown)) {
+    frm = FrmGetActiveForm();
+    lst = (ListType *)FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, deleteLst));
+    // a page at a time, moving the selection with it so it stays in view
+    n = LstGetVisibleItems(lst);
+    n = n > 1 ? n - 1 : 1;
+    sel = LstGetSelection(lst);
+    if (sel == noListSelection) sel = 0;
+    if (event->data.keyDown.chr == vchrPageUp) sel = sel > n ? sel - n : 0;
+    else sel = sel + n < LstGetNumberOfItems(lst) ? sel + n : LstGetNumberOfItems(lst) - 1;
+    if (LstGetNumberOfItems(lst) > 0) {
+      LstSetSelection(lst, sel);
+      LstMakeItemVisible(lst, sel);
+      LstDrawList(lst);
+    }
+    return true;
+  }
+
+  return false;
+}
+
+// Palm OS Launcher's App > Delete: a list of the applications that can be
+// deleted; Delete asks "Delete <name>?" (No is the default, so Home or a
+// stray key never confirms) and the list is built again after each one.
+static void DeleteDialog(launcher_data_t *data) {
+  FormType *frm;
+  ListType *lst;
+  launcher_data_t *d = data;
+  char **names = NULL;
+  UInt16 *items = NULL;
+  UInt16 i, n, button, attr, sel;
+  launcher_mode_t mode;
+  char msg[dmDBNameLength + 16];
+  UInt16 diaState;
+  UInt32 selCreator;
+
+  // the dialog is 160x160 and opens the input area: it goes back to how it was
+  diaState = PINGetInputAreaState();
+
+  // the app selected in App list view, if any, is selected in the dialog
+  selCreator = (d->mode == launcher_app_small && d->prev >= 0 && d->prev < d->numItems) ? d->item[d->prev].creator : 0;
+
+  // the app list has every application, whatever the current view
+  mode = d->mode;
+  d->mode = launcher_app;
+  launcherScan(d);
+
+  if ((frm = FrmInitForm(DeleteForm)) == NULL) {
+    d->mode = mode;
+    launcherScan(d);
+    return;
+  }
+  FrmSetEventHandler(frm, DeleteFormHandleEvent);
+  lst = (ListType *)FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, deleteLst));
+  names = MemPtrNew(d->numItems * sizeof(char *) + 1);
+  items = MemPtrNew(d->numItems * sizeof(UInt16) + 1);
+
+  for (;;) {
+    for (i = 0, n = 0; i < d->numItems; i++) {
+      if (d->item[i].type != sysFileTApplication) continue;
+      if (d->item[i].creator == AppID || d->item[i].creator == 'Pref') continue;
+      attr = 0;
+      DmDatabaseInfo(0, d->item[i].dbID, NULL, &attr, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+      if (attr & dmHdrAttrReadOnly) continue; // in ROM
+      names[n] = d->item[i].name;
+      items[n] = i;
+      n++;
+    }
+    LstSetListChoices(lst, names, n);
+    // nothing selected unless an app was selected in App list view
+    sel = noListSelection;
+    for (i = 0; i < n; i++) {
+      if (selCreator && d->item[items[i]].creator == selCreator) sel = i;
+    }
+    LstSetSelection(lst, sel);
+    if (sel != noListSelection) LstMakeItemVisible(lst, sel);
+
+    button = FrmDoDialog(frm);
+    if (button != deleteBtn) break;
+    sel = LstGetSelection(lst);
+    if (sel == noListSelection || sel >= n) continue;
+    StrPrintF(msg, "Delete %s?", names[sel]);
+    if (FrmCustomAlert(QuestionAlert, msg, "", "") == 0) {
+      deleteApplication(&d->item[items[sel]]);
+      launcherScan(d);
+    }
+  }
+
+  FrmDeleteForm(frm);
+  MemPtrFree(names);
+  MemPtrFree(items);
+  if (diaState != PINGetInputAreaState()) PINSetInputAreaState(diaState);
+  d->mode = mode;
+  d->prev = -1;
+  launcherScan(d);
+}
+
 static void MenuEvent(UInt16 id, launcher_data_t *data) {
   FormPtr frm;
   UInt16 flags;
   UInt32 result;
+  char msg[MAX_NAME + 16];
 
   switch (id) {
     case shutdownCmd:
@@ -2553,6 +2743,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->dir = 0;
       }
       data->lastMinute = -1;
+      data->lastBattery = -1;
       launcherScan(data);
       refresh(frm, data);
       UpdateStatus(frm, data, true);
@@ -2566,6 +2757,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->dir = 0;
       }
       data->lastMinute = -1;
+      data->lastBattery = -1;
       launcherScan(data);
       refresh(frm, data);
       UpdateStatus(frm, data, true);
@@ -2615,14 +2807,29 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->top = false;
         flags = sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp;
         SysAppLaunchEx(0, data->item[data->prev].dbID, flags, sysAppLaunchCmdNormalLaunch, NULL, &result, data->item[data->prev].pilot_main);
+        LauncherReturned(data);
       }
       break;
+    case deleteDlgCmd:
+      DeleteDialog(data);
+      frm = FrmGetActiveForm();
+      refresh(frm, data);
+      UpdateStatus(frm, data, true);
+      break;
     case delCmd:
-      if (data->mode == launcher_app_small && data->prev >= 0) {
+      // App list: the selected app, after asking; with none selected, the
+      // Delete list to pick one from
+      if (data->mode != launcher_app_small || data->prev < 0) {
+        DeleteDialog(data);
+        frm = FrmGetActiveForm();
+        refresh(frm, data);
+        UpdateStatus(frm, data, true);
+      } else {
         if (data->item[data->prev].creator == AppID || data->item[data->prev].creator == 'Pref') {
           FrmCustomAlert(ErrorAlert, "This application can not be deleted.", "", "");
         } else {
-          if (FrmCustomAlert(QuestionAlert, "Delete application?", "", "") == 0) {
+          StrPrintF(msg, "Delete %s?", data->item[data->prev].name);
+          if (FrmCustomAlert(QuestionAlert, msg, "", "") == 0) {
             deleteApplication(&data->item[data->prev]);
             data->prev = -1;
             frm = FrmGetActiveForm();
@@ -2680,10 +2887,10 @@ static void resize(FormType *frm, launcher_data_t *data) {
 
   // gadget
   objIndex = FrmGetObjectIndex(frm, iconsGad);
-  rect.topLeft.x = data->gadRect.topLeft.x;
-  rect.topLeft.y = data->gadRect.topLeft.y;
-  rect.extent.x = data->gadRect.extent.x + (swidth  - 160);
-  rect.extent.y = data->gadRect.extent.y + (sheight - 160);
+  rect.topLeft.x = data->gadRect0.topLeft.x;
+  rect.topLeft.y = data->gadRect0.topLeft.y;
+  rect.extent.x = data->gadRect0.extent.x + (swidth  - 160);
+  rect.extent.y = data->gadRect0.extent.y + (sheight - 160);
   FrmSetObjectBounds(frm, objIndex, &rect);
   FrmGetObjectBounds(frm, objIndex, &data->gadRect);
 
@@ -2696,11 +2903,16 @@ static void resize(FormType *frm, launcher_data_t *data) {
   totalRows = (data->numItems + cols - 1) / cols;
   if (totalRows > rows) {
     SclSetScrollBar(scl, 0, 0, totalRows - rows, (totalRows - rows) >= rows ? rows - 1 : totalRows - rows);
+  } else {
+    SclSetScrollBar(scl, 0, 0, 0, 0);
   }
-  rect.topLeft.x = swidth - data->sclRect.extent.x;
-  rect.topLeft.y = data->sclRect.topLeft.y;
-  rect.extent.x = data->sclRect.extent.x;
-  rect.extent.y = data->sclRect.extent.y + (sheight - 160);
+  // back to the top: the rows on screen changed (and redraw on the next page)
+  data->topItem = 0;
+  data->lastTopItem = -1;
+  rect.topLeft.x = swidth - data->sclRect0.extent.x;
+  rect.topLeft.y = data->sclRect0.topLeft.y;
+  rect.extent.x = data->sclRect0.extent.x;
+  rect.extent.y = data->sclRect0.extent.y + (sheight - 160);
   FrmSetObjectBounds(frm, objIndex, &rect);
 
   FrmSetUsable(frm, objIndex, totalRows > rows);
@@ -2753,16 +2965,25 @@ static Boolean MainFormHandleEvent(EventPtr event) {
     case frmOpenEvent:
     case frmUpdateEvent:
       frm = FrmGetActiveForm();
-      FrmSetMenu(frm, pumpkin_get_mode() == 0 ? MainMenu : ReducedMainMenu);
+      // the current view's menu: a redraw (the input area folding when an app
+      // quits) must not swap App list's Action menu for the main one
+      FrmSetMenu(frm, LauncherMenu(data));
       FreeTitle(frm);
       gadIndex = FrmGetObjectIndex(frm, iconsGad);
       FrmGetObjectBounds(frm, gadIndex, &data->gadRect);
       sclIndex = FrmGetObjectIndex(frm, iconsScl);
       FrmGetObjectBounds(frm, sclIndex, &data->sclRect);
+      if (!data->haveRect0) {
+        // resize() grows these from the form's own 160x160 layout
+        data->gadRect0 = data->gadRect;
+        data->sclRect0 = data->sclRect;
+        data->haveRect0 = true;
+      }
       if (event->eType == frmOpenEvent) {
         FrmSetDIAPolicyAttr(frm, frmDIAPolicyCustom);
         PINSetInputTriggerState(pinInputTriggerEnabled);
-        PINSetInputAreaState(pinInputAreaOpen);
+        // keep the input area as the user (or the start option) left it,
+        // the Launcher resizes to either state
       }
       launcherScan(data);
       resize(frm, data);
@@ -2797,6 +3018,7 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       frm = FrmGetActiveForm();
       resize(frm, data);
       data->lastMinute = -1;
+      data->lastBattery = -1;
       FrmUpdateForm(MainForm, 0);
       handled = true;
       break;
@@ -2810,6 +3032,14 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       break;
 
     case keyDownEvent:
+      switch (event->data.keyDown.chr) {
+        case vchrPageUp:
+        case vchrPageDown:
+          // the scroll buttons (the volume keys on Android) page the icons
+          ScrollIcons(event->data.keyDown.chr == vchrPageDown);
+          handled = true;
+          break;
+      }
       if (event->data.keyDown.modifiers & commandKeyMask) {
         switch (event->data.keyDown.chr) {
           case vchrRefreshState:
@@ -2850,8 +3080,9 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       cols = rect.extent.x / data->cellWidth;
       data->topItem = event->data.sclRepeat.newValue * cols;
       if (data->topItem >= data->numItems) {
-        data->topItem = data->numItems-1;
+        data->topItem = data->numItems > 0 ? data->numItems - 1 : 0;
       }
+      if (data->topItem < 0) data->topItem = 0;
       if (data->topItem != data->lastTopItem) {
         data->prev = -1;
         gad = (FormGadgetTypeInCallback *)FrmGetObjectPtr(frm, gadIndex);
@@ -2955,6 +3186,9 @@ static void CheckNotifications(void) {
   Boolean deploy = false, reload = false, updateTime = false;
   Boolean appCrashed = false, appQuit = false;
   ProgressPtr prg;
+  char deployMsg[256];
+  int deployResult;
+  FormType *frm;
 
   if (mutex_lock(data->mutex) == 0) {
     deploy = data->deploy;
@@ -2986,6 +3220,15 @@ static void CheckNotifications(void) {
     reload = true;
   }
 
+  // what the install (here or at start) did: a dialog, not a transient
+  // message, so it is still there on the E Ink screen when looked at
+  // only once the main form is up: at start this runs before it exists
+  deployResult = 0;
+  if ((frm = FrmGetActiveForm()) != NULL && FrmGetFormId(frm) == MainForm &&
+      (deployResult = pumpkin_deploy_message(deployMsg, sizeof(deployMsg))) != 0) {
+    reload = true;
+  }
+
   if (reload) {
     debug(DEBUG_INFO, "Launcher", "CheckNotifications reload");
     pumpkin_local_refresh();
@@ -3005,10 +3248,22 @@ static void CheckNotifications(void) {
 
   if (updateTime) {
     data->lastMinute = -1;
+    data->lastBattery = -1;
     UpdateStatus(FrmGetActiveForm(), data, false);
     pumpkin_refresh_desktop();
   }
 
+  if (deployResult) {
+    // after the reload, so the new app is already in the list behind it.
+    // The alert is 160x160 and opens the input area: it goes back to how it
+    // was, and the title (the clock) is drawn again.
+    UInt16 diaState = PINGetInputAreaState();
+    FrmCustomAlert(deployResult == 2 ? ErrorAlert : InfoAlert, deployMsg, "", "");
+    if (diaState != PINGetInputAreaState()) PINSetInputAreaState(diaState);
+    data->lastMinute = -1;
+    data->lastBattery = -1;
+    UpdateStatus(FrmGetActiveForm(), data, true);
+  }
 }
 
 static void EventLoop(launcher_data_t *data) {
@@ -3230,7 +3485,7 @@ static void removeWidgets(launcher_data_t *data) {
   }
 }
 
-#if defined(ANDROID) || defined(EMSCRIPTEN) || defined(KERNEL)
+#if defined(EMSCRIPTEN) || defined(KERNEL)
 UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
 #else
 UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
@@ -3306,6 +3561,7 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
   pumpkin_set_data(data);
   data->mutex = mutex_create("launcher");
   data->lastMinute = -1;
+  data->lastBattery = -1;
   data->mode = launcher_app;
   data->filterId = 0xffffffff;
 
