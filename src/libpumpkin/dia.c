@@ -571,7 +571,8 @@ static void dia_draw_dock(dia_t *dia) {
     if (!glyph && (dia->game_buttons & (1 << b))) glyph = b < 2 ? GLYPH_LEFT : GLYPH_RIGHT;
     WinEraseRectangle(&rect, 0);
     if (glyph) {
-      dia_draw_glyph(glyph, cx + bw / 2, y0 + h / 2, 26);
+      // 26 fits the 56 pixel cells; at standard density cells are 22 wide
+      dia_draw_glyph(glyph, cx + bw / 2, y0 + h / 2, dia->dbl ? 26 : (bw < h ? bw : h) - 4);
     } else if (dia_app_icon(dia, b, &rect)) {
       // the Palm icon of the app the button launches
     } else if (dia->dbl) {
