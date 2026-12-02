@@ -2726,6 +2726,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
   FormPtr frm;
   UInt16 flags;
   UInt32 result;
+  char msg[MAX_NAME + 16];
 
   switch (id) {
     case shutdownCmd:
@@ -2816,11 +2817,19 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
       UpdateStatus(frm, data, true);
       break;
     case delCmd:
-      if (data->mode == launcher_app_small && data->prev >= 0) {
+      // App list: the selected app, after asking; with none selected, the
+      // Delete list to pick one from
+      if (data->mode != launcher_app_small || data->prev < 0) {
+        DeleteDialog(data);
+        frm = FrmGetActiveForm();
+        refresh(frm, data);
+        UpdateStatus(frm, data, true);
+      } else {
         if (data->item[data->prev].creator == AppID || data->item[data->prev].creator == 'Pref') {
           FrmCustomAlert(ErrorAlert, "This application can not be deleted.", "", "");
         } else {
-          if (FrmCustomAlert(QuestionAlert, "Delete application?", "", "") == 0) {
+          StrPrintF(msg, "Delete %s?", data->item[data->prev].name);
+          if (FrmCustomAlert(QuestionAlert, msg, "", "") == 0) {
             deleteApplication(&data->item[data->prev]);
             data->prev = -1;
             frm = FrmGetActiveForm();
