@@ -1419,59 +1419,21 @@ int pumpkin_dia_set_state(int state) {
   return r;
 }
 
-// The input area's open/folded state chosen by the user (the up/down
-// arrow) is kept in a small file next to vfs/, so it survives a restart.
-#define DIA_STATE_FILE "dia_state"
-
-static void dia_save_state(int state) {
-  uint8_t c = state ? '1' : '0';
-  int fd;
-
-  if ((fd = sys_create(DIA_STATE_FILE, SYS_WRITE | SYS_TRUNC, 0644)) != -1) {
-    sys_write(fd, &c, 1);
-    sys_close(fd);
-  }
-}
-
-static int dia_load_state(void) {
-  uint8_t c;
-  int fd, r = -1;
-
-  if ((fd = sys_open(DIA_STATE_FILE, SYS_READ)) != -1) {
-    if (sys_read(fd, &c, 1) == 1) {
-      r = c == '1' ? 1 : 0;
-    }
-    sys_close(fd);
-  }
-
-  return r;
-}
-
-// Sets the input area's state at start: the state the user last chose, or
-// folded/open as configured when nothing was saved yet.
+// Sets the input area's state at start: folded or open as configured.
+// The state is not remembered across restarts, so a configured fold
+// always wins when PumpkinOS opens.
 void pumpkin_dia_init_state(int folded) {
-  int state;
-
   if (pumpkin_module.dia) {
-    if ((state = dia_load_state()) == -1) {
-      state = folded ? 0 : 1;
-    }
-    debug(DEBUG_INFO, PUMPKINOS, "input area starts %s", state ? "open" : "folded");
-    if (state == 0) {
+    debug(DEBUG_INFO, PUMPKINOS, "input area starts %s", folded ? "folded" : "open");
+    if (folded) {
       pumpkin_dia_set_state(0);
     }
   }
 }
 
-// The user tapped the up/down arrow: change the state and remember it.
+// The user tapped the up/down arrow.
 int pumpkin_dia_user_set_state(int state) {
-  int r;
-
-  if ((r = pumpkin_dia_set_state(state)) == 0) {
-    dia_save_state(state);
-  }
-
-  return r;
+  return pumpkin_dia_set_state(state);
 }
 
 int pumpkin_dia_set_graffiti_state(int state) {

@@ -36,7 +36,7 @@ pumpkin.start {
   mode     = 1,
   dia      = true,
   -- start with the Graffiti area folded for a taller screen; the up/down
-  -- arrow opens it, and the last choice is remembered across restarts
+  -- arrow opens it until the next restart
   dia_folded = true,
   -- take 12 blank rows out of the dock row: the 320x532 screen then scales
   -- exactly 1.5x to the phone's 480x800 (798 rows), every pixel 1 or 2 wide
