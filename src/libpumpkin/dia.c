@@ -318,6 +318,131 @@ static void dia_triangle(int cx, int cy, int s, int dir) {
   }
 }
 
+// Line icons for the toolbar and the dock, drawn at the input area's own
+// resolution with 2 pixel strokes (3 pixels on the Kompakt's 1.5x screen),
+// in the light foreground color: mono mode shows them black on white. They
+// replace the taskbar bitmap's art, which came out uneven in 1-bit (shaded
+// round buttons, thin and heavy strokes side by side).
+
+static void pen_rect(int x, int y, int w, int h) {
+  RectangleType r;
+  RctSetRectangle(&r, x, y, w, h);
+  WinDrawRectangle(&r, 0);
+}
+
+// 2 pixel outline of a rectangle
+static void pen_frame(int x, int y, int w, int h) {
+  pen_rect(x, y, w, 2);
+  pen_rect(x, y + h - 2, w, 2);
+  pen_rect(x, y, 2, h);
+  pen_rect(x + w - 2, y, 2, h);
+}
+
+// 2 pixel line
+static void pen_line(int x0, int y0, int x1, int y1) {
+  int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+  int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+  WinDrawLine(x0, y0, x1, y1);
+  if (dx >= dy) WinDrawLine(x0, y0 + 1, x1, y1 + 1);
+  else WinDrawLine(x0 + 1, y0, x1 + 1, y1);
+  if (dx && dy && dx < 2 * dy && dy < 2 * dx) {
+    // a diagonal is thinner across: as thick as the straight strokes
+    if (dx >= dy) WinDrawLine(x0 + 1, y0, x1 + 1, y1);
+    else WinDrawLine(x0, y0 + 1, x1, y1 + 1);
+    WinDrawLine(x0 + 1, y0 + 1, x1 + 1, y1 + 1);
+  }
+}
+
+// ring of radius r and thickness t; part: 0 whole, 1 upper half only
+static void pen_ring(int cx, int cy, int r, int t, int part) {
+  int x, y, d2;
+  for (y = -r; y <= r; y++) {
+    if (part == 1 && y > 0) break;
+    for (x = -r; x <= r; x++) {
+      d2 = x * x + y * y;
+      if (d2 <= r * r + r && d2 >= (r - t) * (r - t) - (r - t)) WinDrawPixel(cx + x, cy + y);
+    }
+  }
+}
+
+// Icons fit a 24x24 box (toolbar) or 28x28 box (dock) at (ox,oy)
+static void icon_home(int ox, int oy) {
+  pen_line(ox + 1, oy + 11, ox + 12, oy + 1);
+  pen_line(ox + 12, oy + 1, ox + 23, oy + 11);
+  pen_frame(ox + 4, oy + 10, 16, 13);
+  pen_rect(ox + 10, oy + 15, 4, 8);
+}
+
+static void icon_menu(int ox, int oy) {
+  pen_rect(ox + 3, oy + 5, 18, 2);
+  pen_rect(ox + 3, oy + 11, 18, 2);
+  pen_rect(ox + 3, oy + 17, 18, 2);
+}
+
+static void icon_find(int ox, int oy) {
+  pen_ring(ox + 10, oy + 10, 7, 2, 0);
+  pen_line(ox + 15, oy + 15, ox + 21, oy + 21);
+  pen_line(ox + 16, oy + 15, ox + 22, oy + 21);
+}
+
+static void icon_keyboard(int ox, int oy) {
+  int k;
+  pen_frame(ox + 1, oy + 5, 22, 15);
+  for (k = 0; k < 4; k++) {
+    pen_rect(ox + 5 + k * 4, oy + 9, 2, 2);
+  }
+  pen_rect(ox + 7, oy + 14, 10, 2);
+}
+
+static void icon_datebook(int ox, int oy) {
+  int r, c;
+  pen_frame(ox + 2, oy + 4, 24, 22);
+  pen_rect(ox + 2, oy + 4, 24, 6);
+  pen_rect(ox + 7, oy + 1, 2, 5);
+  pen_rect(ox + 19, oy + 1, 2, 5);
+  for (r = 0; r < 2; r++) {
+    for (c = 0; c < 3; c++) {
+      pen_rect(ox + 7 + c * 6, oy + 13 + r * 6, 3, 3);
+    }
+  }
+}
+
+static void icon_address(int ox, int oy) {
+  pen_frame(ox + 1, oy + 4, 26, 21);
+  pen_ring(ox + 10, oy + 11, 4, 2, 0);
+  pen_ring(ox + 10, oy + 22, 6, 2, 1);
+  pen_rect(ox + 18, oy + 10, 6, 2);
+  pen_rect(ox + 18, oy + 15, 6, 2);
+}
+
+static void icon_todo(int ox, int oy) {
+  int k;
+  for (k = 0; k < 3; k++) {
+    pen_frame(ox + 2, oy + 2 + k * 9, 7, 7);
+    pen_rect(ox + 12, oy + 5 + k * 9, 14, 2);
+  }
+}
+
+static void icon_memo(int ox, int oy) {
+  pen_frame(ox + 4, oy + 1, 20, 26);
+  pen_rect(ox + 8, oy + 7, 12, 2);
+  pen_rect(ox + 8, oy + 12, 12, 2);
+  pen_rect(ox + 8, oy + 17, 12, 2);
+  pen_rect(ox + 8, oy + 22, 7, 2);
+}
+
+// the input area fold arrow: up to open, down to fold
+static void icon_fold(int cx, int cy, int down) {
+  pen_rect(cx - 1, cy - 9, 2, 19);
+  if (down) {
+    pen_line(cx - 8, cy + 1, cx - 1, cy + 8);
+    pen_line(cx, cy + 8, cx + 7, cy + 1);
+  } else {
+    pen_line(cx - 8, cy - 1, cx - 1, cy - 8);
+    pen_line(cx, cy - 8, cx + 7, cy - 1);
+  }
+}
+
 // A ring with a gap at the top, ending in an arrowhead at the gap that
 // points the way it turns: left for rotate left (counterclockwise), right
 // for rotate right. Radius r.
@@ -384,7 +509,7 @@ static void dia_draw_dock(dia_t *dia) {
   RectangleType rect, row;
   WinHandle old;
   UInt16 prev;
-  int i, y0, h, bw, s, b, glyph, up, down;
+  int i, y0, h, bw, s, b, glyph, up, down, th, ox, oy;
 
   if (dia->wh == NULL) return;
 
@@ -399,23 +524,51 @@ static void dia_draw_dock(dia_t *dia) {
   h = dia->button_height;
   y0 = dia->alpha_height + dia->taskbar_height - h;
 
+  if (dia->dbl) {
+    // the toolbar: home, menu, find, keyboard
+    th = dia->taskbar_height - h;
+    for (i = 0; i < 4; i++) {
+      RctSetRectangle(&rect, i * dia->icon_width, dia->alpha_height, dia->icon_width, th);
+      WinEraseRectangle(&rect, 0);
+      ox = i * dia->icon_width + (dia->icon_width - 24) / 2;
+      oy = dia->alpha_height + (th - 24) / 2;
+      switch (i) {
+        case ICON_HOME: icon_home(ox, oy); break;
+        case ICON_MENU: icon_menu(ox, oy); break;
+        case ICON_FIND: icon_find(ox, oy); break;
+        case ICON_KBD:  icon_keyboard(ox, oy); break;
+      }
+    }
+    RctSetRectangle(&row, 0, dia->alpha_height, 4 * dia->icon_width, th);
+  }
+
   for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
     RctSetRectangle(&rect, i * bw, y0, bw, h);
     if (i == ICON_UPDOWN) {
       up = dia->game_glyphs[GAME_UP] ? dia->game_glyphs[GAME_UP] : GLYPH_UP;
       down = dia->game_glyphs[GAME_DOWN] ? dia->game_glyphs[GAME_DOWN] : GLYPH_DOWN;
       WinEraseRectangle(&rect, 0);
-      s = (h * 2) / 5;
-      dia_draw_glyph(up, i * bw + bw / 2, y0 + h / 4, s);
-      dia_draw_glyph(down, i * bw + bw / 2, y0 + (3 * h) / 4, s);
+      s = h / 4;
+      dia_draw_glyph(up, i * bw + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
+      dia_draw_glyph(down, i * bw + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
       continue;
     }
     b = i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1; // hard button 0-3
     glyph = dia->game_glyphs[b < 2 ? GAME_HARD1 + b : GAME_HARD3 + b - 2];
     if (!glyph && (dia->game_buttons & (1 << b))) glyph = b < 2 ? GLYPH_LEFT : GLYPH_RIGHT;
+    WinEraseRectangle(&rect, 0);
     if (glyph) {
-      WinEraseRectangle(&rect, 0);
-      dia_draw_glyph(glyph, i * bw + bw / 2, y0 + h / 2, h / 2);
+      dia_draw_glyph(glyph, i * bw + bw / 2, y0 + h / 2, 26);
+    } else if (dia->dbl) {
+      // the app the button launches by default
+      ox = i * bw + (bw - 28) / 2;
+      oy = y0 + (h - 28) / 2;
+      switch (b) {
+        case 0: icon_datebook(ox, oy); break;
+        case 1: icon_address(ox, oy); break;
+        case 2: icon_todo(ox, oy); break;
+        case 3: icon_memo(ox, oy); break;
+      }
     } else {
       // the button as the taskbar bitmap draws it
       WinSetClip(&rect);
@@ -428,6 +581,7 @@ static void dia_draw_dock(dia_t *dia) {
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
 
+  if (dia->dbl) update_area(dia, &row, dia->height - dia->graffiti_height);
   RctSetRectangle(&row, 0, y0, dia->width, h);
   update_area(dia, &row, dia->height - dia->graffiti_height);
 }
@@ -562,7 +716,34 @@ static void draw_graffiti_state(dia_t *dia) {
 }
 
 static void draw_trigger(dia_t *dia) {
-  draw_symbol(dia, dia->trigger, dia->state ? TRIGGER_DOWN : TRIGGER_UP, ICON_UP_DOWN);
+  RGBColorType fg, bg;
+  RectangleType rect;
+  WinHandle old;
+  UInt16 prev;
+  int th;
+
+  if (!dia->dbl) {
+    draw_symbol(dia, dia->trigger, dia->state ? TRIGGER_DOWN : TRIGGER_UP, ICON_UP_DOWN);
+    return;
+  }
+
+  // a 2 pixel line arrow, like the other toolbar icons
+  th = dia->taskbar_height - dia->button_height;
+  prev = WinSetCoordinateSystem(kCoordinatesDouble);
+  old = WinSetDrawWindow(dia->wh);
+  WinPushDrawState();
+  dia_color(&fg, &bg);
+  WinSetForeColorRGB(&fg, NULL);
+  WinSetBackColorRGB(&bg, NULL);
+  RctSetRectangle(&rect, ICON_UP_DOWN * dia->icon_width, dia->alpha_height, dia->width - ICON_UP_DOWN * dia->icon_width, th);
+  WinEraseRectangle(&rect, 0);
+  if (dia->trigger) {
+    icon_fold(ICON_UP_DOWN * dia->icon_width + dia->icon_width / 2, dia->alpha_height + th / 2, dia->state);
+  }
+  WinPopDrawState();
+  WinSetDrawWindow(old);
+  WinSetCoordinateSystem(prev);
+  update_area(dia, &rect, dia->height - dia->graffiti_height);
 }
 
 static void dia_set_mode(dia_t *dia, int mode) {
