@@ -104,18 +104,73 @@ Err SysLaunchConsole(void) {
   return 0;
 }
 
+// Hard buttons 1-4 launch the app set for them in the preferences
+// (Date Book, Address Book, To Do List and Memo Pad by default). Pressed in
+// that app itself, the key is left to the app, as on a Palm.
+static Boolean SysLaunchHardButtonApp(WChar chr) {
+  DmSearchStateType state;
+  EventType appStop;
+  LocalID dbID;
+  UInt32 creator, result;
+  UInt16 cardNo;
+  char screator[8];
+
+  switch (chr) {
+    case vchrHard1: creator = PrefGetPreference(prefHard1CharAppCreator); break;
+    case vchrHard2: creator = PrefGetPreference(prefHard2CharAppCreator); break;
+    case vchrHard3: creator = PrefGetPreference(prefHard3CharAppCreator); break;
+    case vchrHard4: creator = PrefGetPreference(prefHard4CharAppCreator); break;
+    default: return false;
+  }
+
+  if (creator == 0 || creator == pumpkin_get_app_creator()) {
+    return false;
+  }
+
+  pumpkin_id2s(creator, screator);
+  if (DmGetNextDatabaseByTypeCreator(true, &state, sysFileTApplication, creator, true, &cardNo, &dbID) != errNone || dbID == 0) {
+    debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button app '%s' is not installed", screator);
+    return false;
+  }
+
+  debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button launches '%s'", screator);
+  if (pumpkin_get_mode() == 1) {
+    if (pumpkin_is_root_launcher()) {
+      // from the Launcher, like tapping the app's icon
+      SysAppLaunch(cardNo, dbID, sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp, sysAppLaunchCmdNormalLaunch, NULL, &result);
+    } else {
+      // quit this app; the Launcher, which launched it, starts the new one
+      pumpkin_set_pending_switch(dbID);
+      MemSet(&appStop, sizeof(EventType), 0);
+      appStop.eType = appStopEvent;
+      EvtAddEventToQueue(&appStop);
+    }
+  } else {
+    SysUIAppSwitch(cardNo, dbID, sysAppLaunchCmdNormalLaunch, NULL);
+  }
+
+  return true;
+}
+
 Boolean SysHandleEvent(EventPtr eventP) {
   EventType appStop;
   Boolean handled = false;
 
   switch (eventP->eType) {
     case keyDownEvent:
-      if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask)) {
+      if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask) &&
+          pumpkin_is_root_launcher()) {
+        // Home in the Launcher stays there: in single app mode quitting the
+        // Launcher would shut PumpkinOS down
+        handled = true;
+      } else if (eventP->data.keyDown.chr == vchrLaunch && (eventP->data.keyDown.modifiers & commandKeyMask)) {
         debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent vchrLaunch -> appStopEvent");
         MemSet(&appStop, sizeof(EventType), 0);
         appStop.eType = appStopEvent;
         EvtAddEventToQueue(&appStop);
         handled = true;
+      } else if (eventP->data.keyDown.modifiers & commandKeyMask) {
+        handled = SysLaunchHardButtonApp(eventP->data.keyDown.chr);
       }
       break;
     default:
@@ -579,13 +634,20 @@ Err SysSetOrientationTriggerState(UInt16 triggerState) {
   return sysOrientationTriggerDisabled;
 }
 
+// plugged in, unless the host reports a battery that is not charging
+static Boolean host_plugged_in(void) {
+  int plugged;
+
+  return sys_get_battery(&plugged) < 0 || plugged;
+}
+
 UInt16 SysBatteryInfo(Boolean set, UInt16 *warnThresholdP, UInt16 *criticalThresholdP, Int16 *maxTicksP, SysBatteryKind *kindP, Boolean *pluggedIn, UInt8 *percentP) {
   if (!set) {
     if (warnThresholdP) *warnThresholdP = 320;
     if (criticalThresholdP) *criticalThresholdP = 300;
     if (maxTicksP) *maxTicksP = 0; // XXX what is this ?
     if (kindP) *kindP = sysBatteryKindLiIon;
-    if (pluggedIn) *pluggedIn = true;
+    if (pluggedIn) *pluggedIn = host_plugged_in();
     if (percentP) *percentP = pumpkin_get_battery();
   }
 
@@ -598,7 +660,7 @@ UInt16 SysBatteryInfoV20(Boolean set, UInt16 *warnThresholdP, UInt16 *criticalTh
     if (criticalThresholdP) *criticalThresholdP = 300;
     if (maxTicksP) *maxTicksP = 0; // XXX what is this ?
     if (kindP) *kindP = sysBatteryKindLiIon;
-    if (pluggedIn) *pluggedIn = true;
+    if (pluggedIn) *pluggedIn = host_plugged_in();
   }
 
   return 370;

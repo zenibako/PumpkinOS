@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.pumpkinos.android'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'org.pumpkinos.android'
+        minSdk 26
+        // 28 keeps dlopen() of the native code inside PRC files (the "dlib"
+        // resources PumpkinOS unpacks into its storage) on the safe side of
+        // the newer restrictions on loading code from app data.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 28
+        versionCode 1
+        versionName '0.1'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    packagingOptions {
+        jniLibs {
+            // keep the .so files as real files in nativeLibraryDir
+            useLegacyPackaging true
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}

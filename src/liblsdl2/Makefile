@@ -35,6 +35,11 @@ ifeq ($(OSNAME),Msys)
 # on Windows with SDL2 mingw package in $(SDL2)
 CUSTOMFLAGS=$(MIXER_FLAGS) -I$(SDL2)/x86_64-w64-mingw32/include
 LIBS=-L$(SDL2)/x86_64-w64-mingw32/bin -lSDL2 $(MIXER_LIBS)
+else ifeq ($(OSNAME),Android)
+# SDL2 source tree with libSDL2.so built by build_android.sh, which also
+# links its headers as android-include/SDL2
+CUSTOMFLAGS=$(MIXER_FLAGS) -I$(SDL2)/android-include
+LIBS=-L$(SDL2_LIB) -lSDL2 $(MIXER_LIBS)
 else
 # on Linux with SDL2 compiled from source in $(SDL2)
 CUSTOMFLAGS=$(MIXER_FLAGS) $(OPENGL_FLAGS) -I$(SDL2)/include

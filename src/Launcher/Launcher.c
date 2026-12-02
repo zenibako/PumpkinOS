@@ -46,7 +46,7 @@
 #define BLACK   1
 #define WHITE   0
 
-#define BATTERY_WIDTH 40
+#define BATTERY_WIDTH 48  // battery and "100%"
 
 // When DIA is closed: Title (15) + 6*35 + Taskbar (15) = 240 = 160 + 80
 
@@ -106,6 +106,7 @@ typedef struct {
   char title[MAX_NAME];
   Boolean finish, top, deploy, reload;
   Int16 lastMinute;
+  Int16 lastBattery;
   RectangleType gadRect, sclRect;
   UInt32 filterDbType, filterCreator, filterResType, filterId;
   Boolean filterRsrc;
@@ -2136,39 +2137,57 @@ static void LauncherAboutForm(UInt16 formId) {
 
 static void DrawBattery(Boolean draw) {
 #if defined(ANDROID)
+  // A small battery in the middle of the title bar, black on white for E Ink:
+  // outlined body and terminal, filled in proportion to the charge, and the
+  // percentage next to it.
   FormType *frm;
-  RectangleType rect;
-  RGBColorType rgb, old;
+  RectangleType rect, area;
+  RGBColorType black, white, oldf, oldb, oldt;
+  FontID oldFont;
+  Coord x0, fill;
   UInt16 battery;
+  char buf[8];
 
   frm = FrmGetActiveForm();
   FrmGetFormBounds(frm, &rect);
+  x0 = (rect.extent.x - BATTERY_WIDTH) / 2;
+  RctSetRectangle(&area, x0 - 1, 1, BATTERY_WIDTH + 2, 11);
+
+  black.r = black.g = black.b = 0x00;
+  white.r = white.g = white.b = 0xff;
+  WinSetForeColorRGB(&black, &oldf);
+  WinSetBackColorRGB(&white, &oldb);
+  WinSetTextColorRGB(&black, &oldt);
+  WinEraseRectangle(&area, 0);
 
   if (draw) {
     battery = pumpkin_get_battery();
+    if (battery > 100) battery = 100;
 
-    rgb.r = 0x00;
-    rgb.g = 0x40;
-    rgb.b = 0xff;
-    WinSetBackColorRGB(&rgb, &old);
-    RctSetRectangle(&rect, (rect.extent.x - BATTERY_WIDTH) / 2, 4, (battery * BATTERY_WIDTH) / 100, 5);
-    WinEraseRectangle(&rect, 0);
+    // body 22x9 with a 2x3 terminal
+    WinDrawLine(x0, 2, x0 + 21, 2);
+    WinDrawLine(x0, 10, x0 + 21, 10);
+    WinDrawLine(x0, 2, x0, 10);
+    WinDrawLine(x0 + 21, 2, x0 + 21, 10);
+    RctSetRectangle(&rect, x0 + 22, 5, 2, 3);
+    WinDrawRectangle(&rect, 0);
 
-    if (rect.extent.x < BATTERY_WIDTH) {
-      rgb.r = 0x80;
-      rgb.g = 0x80;
-      rgb.b = 0x80;
-      WinSetBackColorRGB(&rgb, NULL);
-      rect.topLeft.x += rect.extent.x;
-      rect.extent.x = BATTERY_WIDTH - rect.extent.x;
-      WinEraseRectangle(&rect, 0);
+    // charge inside a 1 pixel white margin
+    fill = (battery * 18 + 50) / 100;
+    if (fill > 0) {
+      RctSetRectangle(&rect, x0 + 2, 4, fill, 5);
+      WinDrawRectangle(&rect, 0);
     }
-    WinSetBackColorRGB(&old, NULL);
 
-  } else {
-    RctSetRectangle(&rect, (rect.extent.x - BATTERY_WIDTH) / 2, 4, BATTERY_WIDTH, 5);
-    WinEraseRectangle(&rect, 0);
+    StrPrintF(buf, "%u%%", battery);
+    oldFont = FntSetFont(stdFont);
+    WinDrawChars(buf, StrLen(buf), x0 + 26, 1);
+    FntSetFont(oldFont);
   }
+
+  WinSetForeColorRGB(&oldf, NULL);
+  WinSetBackColorRGB(&oldb, NULL);
+  WinSetTextColorRGB(&oldt, NULL);
 #endif
 }
 
@@ -2195,10 +2214,12 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
   UInt32 t, tf;
   UInt16 index;
   FontID old;
-  Boolean update;
+  Boolean update, batteryChanged;
+  Int16 battery;
   int i, len, width, max, ew, w;
 
   update = false;
+  batteryChanged = false;
   t = TimGetSeconds();
   TimSecondsToDateTime(t, &dt);
   if (dt.minute != data->lastMinute) {
@@ -2206,6 +2227,11 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
       update = true;
     }
     data->lastMinute = dt.minute;
+  }
+  battery = pumpkin_get_battery();
+  if (battery != data->lastBattery && MenuGetActiveMenu() == NULL) {
+    data->lastBattery = battery;
+    batteryChanged = true;
   }
 
   switch (data->mode) {
@@ -2219,23 +2245,25 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
         if (data->useTaskbar) {
           pumpkin_taskbar_update();
         }
+      } else if (batteryChanged) {
+        DrawBattery(true);
       }
       updateFilter(data, frm, false);
       break;
     case launcher_db:
       if (title) FrmSetTitle(frm, "Databases");
       updateFilter(data, frm, true);
-      if (update) DrawBattery(true);
+      if (update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rsrc:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, true);
-      if (update) DrawBattery(true);
+      if (update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rec:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, false);
-      if (update) DrawBattery(true);
+      if (update || batteryChanged) DrawBattery(true);
       break;
     case launcher_file:
       if (title) {
@@ -2271,7 +2299,7 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
     case launcher_task:
       if (title) FrmSetTitle(frm, "Tasks");
       updateFilter(data, frm, false);
-      if (update) DrawBattery(true);
+      if (update || batteryChanged) DrawBattery(true);
       break;
   }
 }
@@ -2553,6 +2581,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->dir = 0;
       }
       data->lastMinute = -1;
+      data->lastBattery = -1;
       launcherScan(data);
       refresh(frm, data);
       UpdateStatus(frm, data, true);
@@ -2566,6 +2595,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->dir = 0;
       }
       data->lastMinute = -1;
+      data->lastBattery = -1;
       launcherScan(data);
       refresh(frm, data);
       UpdateStatus(frm, data, true);
@@ -2762,7 +2792,8 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       if (event->eType == frmOpenEvent) {
         FrmSetDIAPolicyAttr(frm, frmDIAPolicyCustom);
         PINSetInputTriggerState(pinInputTriggerEnabled);
-        PINSetInputAreaState(pinInputAreaOpen);
+        // keep the input area as the user (or the start option) left it,
+        // the Launcher resizes to either state
       }
       launcherScan(data);
       resize(frm, data);
@@ -2797,6 +2828,7 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       frm = FrmGetActiveForm();
       resize(frm, data);
       data->lastMinute = -1;
+      data->lastBattery = -1;
       FrmUpdateForm(MainForm, 0);
       handled = true;
       break;
@@ -3005,6 +3037,7 @@ static void CheckNotifications(void) {
 
   if (updateTime) {
     data->lastMinute = -1;
+    data->lastBattery = -1;
     UpdateStatus(FrmGetActiveForm(), data, false);
     pumpkin_refresh_desktop();
   }
@@ -3230,7 +3263,7 @@ static void removeWidgets(launcher_data_t *data) {
   }
 }
 
-#if defined(ANDROID) || defined(EMSCRIPTEN) || defined(KERNEL)
+#if defined(EMSCRIPTEN) || defined(KERNEL)
 UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
 #else
 UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
@@ -3306,6 +3339,7 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
   pumpkin_set_data(data);
   data->mutex = mutex_create("launcher");
   data->lastMinute = -1;
+  data->lastBattery = -1;
   data->mode = launcher_app;
   data->filterId = 0xffffffff;
 

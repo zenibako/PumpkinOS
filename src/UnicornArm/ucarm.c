@@ -1,5 +1,9 @@
 #include <PalmOS.h>
 
+#if defined(ANDROID)
+// built -ffreestanding, bionic's inttypes.h (via unicorn.h) needs wchar_t
+#include <stddef.h>
+#endif
 #include <unicorn/unicorn.h>
 
 #include "sys.h"

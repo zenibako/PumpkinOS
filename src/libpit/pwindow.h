@@ -83,6 +83,9 @@ typedef struct {
   int (*show_cursor)(window_t *window, int show);
   int (*shader)(window_t *_window, int i, char *vertex, int vlen, char *fragment, int flen, float (*getvar)(char *name, void *data), void *data);
   int (*drop_file)(window_t *_window, void (*callback)(char *filename, void *data), void *data);
+  // show (1), hide (0) or toggle (-1) the host's text input (on Android the
+  // on-screen keyboard); returns 1 if it is shown
+  int (*text_input)(window_t *_window, int show);
   void *data;
 } window_provider_t;
 

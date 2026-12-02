@@ -251,6 +251,10 @@ typedef struct {
   int encoding, abgr;
   int width, height, full_height;
   int density, depth, hdepth, mono;
+  LocalID pending_switch;
+  UInt32 launcher_creator;
+  int dia_trim;
+  int native_keyboard;
   int fullrefresh;
   int osversion;
   int locked;
@@ -263,6 +267,8 @@ typedef struct {
   uint64_t extKeyMask[2];
   uint32_t lockKey, lockModifiers;
   int64_t lastUpdate;
+  int64_t lastFrame;
+  int64_t dirtySince; // single app mode: when the screen got a change not shown yet
   int num_used;
   int task_order[MAX_TASKS];
   pumpkin_task_t tasks[MAX_TASKS];
@@ -923,7 +929,6 @@ static void drop_copy(char *file, int level) {
 }
 
 static void drop_deploy(char *file, void *data) {
-  client_request_t creq;
   sys_stat_t st;
   char name[256];
 
@@ -936,10 +941,9 @@ static void drop_deploy(char *file, void *data) {
         if (drop_get_name(file, name, sizeof(name)-1, 1, &VFS_INSTALL[1]) == 0) {
           debug(DEBUG_INFO, PUMPKINOS, "writing \"%s\"", name);
           if (copy_file(file, name) == 0) {
-            debug(DEBUG_TRACE, PUMPKINOS, "send MSG_DEPLOY");
-            sys_memset(&creq, 0, sizeof(client_request_t));
-            creq.type = MSG_DEPLOY;
-            thread_client_write(pumpkin_get_spawner(), (uint8_t *)&creq, sizeof(client_request_t));
+            // a message to the spawner with several windows, a notification
+            // to the Launcher in single app mode
+            pumpkin_send_deploy();
           } else {
             debug(DEBUG_ERROR, PUMPKINOS, "deploy \"%s\" failed", file);
           }
@@ -1170,6 +1174,16 @@ char *pumpkin_get_string_option(char *name) {
   return r;
 }
 
+// The input area's keyboard button opens the host's keyboard (Android).
+void pumpkin_set_native_keyboard(int on) {
+  pumpkin_module.native_keyboard = on;
+}
+
+// Rows taken out of the input area's button row (see dia_init).
+void pumpkin_set_dia_trim(int trim) {
+  pumpkin_module.dia_trim = trim;
+}
+
 void pumpkin_set_mode(int mode, int dia, int depth) {
   LocalID dbID;
   DmOpenRef dbRef;
@@ -1187,7 +1201,9 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
   }
 
   if (dia) {
-    pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble);
+    pumpkin_module.dia = dia_init(pumpkin_module.wp, pumpkin_module.w, pumpkin_module.encoding, depth, pumpkin_module.density == kDensityDouble, pumpkin_module.dia_trim);
+    dia_set_mono(pumpkin_module.dia, pumpkin_module.mono);
+    dia_set_native_keyboard(pumpkin_module.dia, pumpkin_module.native_keyboard);
   }
 
   if (pumpkin_module.mode == 2) {
@@ -1213,6 +1229,14 @@ void pumpkin_set_mode(int mode, int dia, int depth) {
       }
     }
   }
+}
+
+// Single app mode: true when the running app is the launcher PumpkinOS
+// started with (the configured one, not necessarily 'lnch'). Quitting it
+// shuts PumpkinOS down.
+int pumpkin_is_root_launcher(void) {
+  return pumpkin_module.mode == 1 && pumpkin_module.launcher_creator != 0 &&
+         pumpkin_get_app_creator() == pumpkin_module.launcher_creator;
 }
 
 int pumpkin_get_mode(void) {
@@ -1390,6 +1414,61 @@ int pumpkin_dia_set_state(int state) {
       r = dia_set_state(pumpkin_module.dia, state);
       mutex_unlock(mutex);
     }
+  }
+
+  return r;
+}
+
+// The input area's open/folded state chosen by the user (the up/down
+// arrow) is kept in a small file next to vfs/, so it survives a restart.
+#define DIA_STATE_FILE "dia_state"
+
+static void dia_save_state(int state) {
+  uint8_t c = state ? '1' : '0';
+  int fd;
+
+  if ((fd = sys_create(DIA_STATE_FILE, SYS_WRITE | SYS_TRUNC, 0644)) != -1) {
+    sys_write(fd, &c, 1);
+    sys_close(fd);
+  }
+}
+
+static int dia_load_state(void) {
+  uint8_t c;
+  int fd, r = -1;
+
+  if ((fd = sys_open(DIA_STATE_FILE, SYS_READ)) != -1) {
+    if (sys_read(fd, &c, 1) == 1) {
+      r = c == '1' ? 1 : 0;
+    }
+    sys_close(fd);
+  }
+
+  return r;
+}
+
+// Sets the input area's state at start: the state the user last chose, or
+// folded/open as configured when nothing was saved yet.
+void pumpkin_dia_init_state(int folded) {
+  int state;
+
+  if (pumpkin_module.dia) {
+    if ((state = dia_load_state()) == -1) {
+      state = folded ? 0 : 1;
+    }
+    debug(DEBUG_INFO, PUMPKINOS, "input area starts %s", state ? "open" : "folded");
+    if (state == 0) {
+      pumpkin_dia_set_state(0);
+    }
+  }
+}
+
+// The user tapped the up/down arrow: change the state and remember it.
+int pumpkin_dia_user_set_state(int state) {
+  int r;
+
+  if ((r = pumpkin_dia_set_state(state)) == 0) {
+    dia_save_state(state);
   }
 
   return r;
@@ -2026,7 +2105,7 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   char buf[32];
   uint16_t u16;
   uint32_t color;
-  int j, ptr;
+  int j, ptr, tw, th, maxWidth, maxHeight;
 
   if (mutex_lock(mutex) == -1) {
     return -1;
@@ -2054,7 +2133,14 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   }
 
   if (pumpkin_module.mono) {
-    screen->msurface = surface_create(width, height, pumpkin_module.encoding);
+    if ((screen->msurface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+      pumpkin_module.tasks[i].reserved = 0;
+      surface_destroy(screen->surface);
+      sys_free(task);
+      sys_free(screen);
+      mutex_unlock(mutex);
+      return -1;
+    }
   }
 
   screen->x0 = width;
@@ -2208,8 +2294,23 @@ static int pumpkin_local_init(int i, uint32_t taskId, texture_t *texture, uint32
   pumpkin_module.tasks[i].density = task->density;
   pumpkin_module.tasks[i].depth = task->depth;
 
+  // With an input area the display grows when it is folded, so size the
+  // Window Manager (and its display bitmap) for the folded screen and then
+  // set the current size. Otherwise WinSetDisplayExtent() can't grow it and
+  // apps that size themselves from the display window stay square.
+  maxWidth = width;
+  maxHeight = height;
+  if (pumpkin_module.dia && dia_get_max_main_dimension(pumpkin_module.dia, &tw, &th) == 0) {
+    maxHeight = th;
+    if (task->density == kDensityLow && pumpkin_module.density != kDensityLow) maxHeight >>= 1;
+    if (maxHeight < height) maxHeight = height;
+  }
+
   UicInitModule();
-  WinInitModule(task->density, width, height, task->depth, littleEndian, NULL);
+  WinInitModule(task->density, maxWidth, maxHeight, task->depth, littleEndian, NULL);
+  if (maxHeight != height) {
+    WinSetDisplayExtent(width, height);
+  }
   FntInitModule(task->density);
   FrmInitModule();
   InsPtInitModule();
@@ -2445,9 +2546,10 @@ int pumpkin_launcher(char *name, int width, int height) {
 
   texture = pumpkin_module.wp->create_texture(pumpkin_module.w, width, height);
 
-  if (pumpkin_local_init(0, 0, texture, 0, name, width, height, 0, 0, 0, 0, 0, 0) == 0) {
+  if (pumpkin_local_init(0, 0, texture, 0, name, width, height, 0, 0, 0, 0xffff, 0, 0) == 0) {
     dbID = DmFindDatabase(0, name);
     DmDatabaseInfo(0, dbID, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &creator);
+    pumpkin_module.launcher_creator = creator;
 
     task = (pumpkin_task_t *)thread_get(task_key);
     if (ErrSetJump(task->jmpbuf) != 0) {
@@ -2455,7 +2557,7 @@ int pumpkin_launcher(char *name, int width, int height) {
     } else {
       wman_add(pumpkin_module.wm, 0, texture, 0, 0, width, height);
       MemSet(&request, sizeof(launch_request_t), 0);
-#if defined(ANDROID) || defined(KERNEL)
+#if defined(KERNEL)
       extern UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags);
       request.pilot_main = LauncherPilotMain;
 #endif
@@ -3006,6 +3108,11 @@ uint32_t pumpkin_fork(void) {
 }
 
 // Launch a specified application as a subroutine of the caller.
+// Single app mode: the app to launch when the current one has quit.
+void pumpkin_set_pending_switch(LocalID dbID) {
+  pumpkin_module.pending_switch = dbID;
+}
+
 Err SysAppLaunch(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, MemPtr cmdPBP, UInt32 *resultP) {
   return SysAppLaunchEx(cardNo, dbID, launchFlags, cmd, cmdPBP, resultP, NULL);
 }
@@ -3014,14 +3121,31 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   launch_request_t request;
   char name[dmDBNameLength];
+  LocalID pending;
   int r = -1;
 
   debug(DEBUG_INFO, PUMPKINOS, "SysAppLaunch dbID 0x%08X flags 0x%04X cmd %d param %p", dbID, launchFlags, cmd, cmdPBP);
 
   if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
     if (!task || (task && dbID != task->dbID) || (launchFlags & sysAppLaunchFlagFork)) {
+      pending = pumpkin_module.pending_switch;
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
+      // single app mode: an app asked for a switch to another app while it
+      // ran (a hard button); it has quit now, so launch that app from here
+      while (pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp) && pumpkin_module.pending_switch) {
+        dbID = pumpkin_module.pending_switch;
+        pumpkin_module.pending_switch = 0;
+        if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
+          debug(DEBUG_INFO, PUMPKINOS, "switching to \"%s\"", name);
+          pumpkin_launch_request(dbID, name, sysAppLaunchCmdNormalLaunch, NULL, launchFlags, NULL, 1);
+        }
+      }
+      // a hard button pressed in an app run as a subroutine only quits it:
+      // the switch must not wait for some later app to quit. A switch the
+      // caller asked for before this launch (a notify launch while a hard
+      // button switch is pending) is kept.
+      if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = pending;
     } else {
       debug(DEBUG_INFO, PUMPKINOS, "calling self with launchCode %d", cmd);
       sys_memset(&request, 0, sizeof(launch_request_t));
@@ -3057,17 +3181,31 @@ int pumpkin_change_display(int width, int height) {
 }
 
 static int pumpkin_changed_display(pumpkin_task_t *task, task_screen_t *screen, int width, int height) {
-  surface_t *surface;
+  surface_t *surface, *msurface = NULL;
   texture_t *texture, *old;
   uint32_t bg;
   int r = -1;
 
-  if ((surface = surface_create(width, height, pumpkin_module.encoding)) != NULL) {
+  if (screen->msurface) {
+    // mono mode dithers into this one, it must match the new size
+    if ((msurface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+      return -1;
+    }
+  }
+
+  if ((surface = surface_create(width, height, pumpkin_module.encoding)) == NULL) {
+    if (msurface) surface_destroy(msurface);
+  } else {
     bg = surface->color_rgb(surface->data, 255, 255, 255, 255);
     surface_rectangle(surface, 0, 0, width - 1, height - 1, 1, bg);
     surface_draw(surface, 0, 0, screen->surface, 0, 0, task->width, task->height);
     surface_destroy(screen->surface);
     screen->surface = surface;
+
+    if (msurface) {
+      surface_destroy(screen->msurface);
+      screen->msurface = msurface;
+    }
 
     screen->x0 = 0;
     screen->y0 = 0;
@@ -3136,7 +3274,14 @@ static int draw_task(int i, int *x, int *y, int *w, int *h) {
 
     if (screen->dirty) {
       if (pumpkin_module.mono) {
-        surface_dither(screen->msurface, 0, 0, screen->surface, 0, 0, screen->surface->width, screen->surface->height, pumpkin_module.mono);
+        // only the changed area is converted to grey: the conversion maps
+        // each pixel on its own (no error is spread to its neighbours), so
+        // the rest of the grey copy is still right. Converting the whole
+        // screen on every change made drawing slow on the phone.
+        if (screen->x1 >= screen->x0 && screen->y1 >= screen->y0) {
+          surface_dither(screen->msurface, screen->x0, screen->y0, screen->surface, screen->x0, screen->y0,
+            screen->x1 - screen->x0 + 1, screen->y1 - screen->y0 + 1, pumpkin_module.mono);
+        }
         raw = (uint8_t *)screen->surface->getbuffer(screen->msurface->data, &len);
       } else {
         raw = (uint8_t *)screen->surface->getbuffer(screen->surface->data, &len);
@@ -3701,7 +3846,11 @@ int pumpkin_sys_event(void) {
       case WINDOW_BUTTONDOWN:
         if (pumpkin_module.dia) {
           pumpkin_module.wp->status(pumpkin_module.w, &pumpkin_module.lastX, &pumpkin_module.lastY, &tmp);
-          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 1) == 0) break;
+          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 1) == 0) {
+            // the input area changed (a button highlight): show it now
+            pumpkin_module.render = 1;
+            break;
+          }
         }
 
         if (pumpkin_module.taskbar && pumpkin_module.taskbar_enabled) {
@@ -3743,7 +3892,11 @@ int pumpkin_sys_event(void) {
       case WINDOW_BUTTONUP:
         if (pumpkin_module.dia) {
           pumpkin_module.wp->status(pumpkin_module.w, &pumpkin_module.lastX, &pumpkin_module.lastY, &tmp);
-          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 0) == 0) break;
+          if (dia_clicked(pumpkin_module.dia, pumpkin_module.current_task, pumpkin_module.lastX, pumpkin_module.lastY, 0) == 0) {
+            // the input area changed (a button highlight): show it now
+            pumpkin_module.render = 1;
+            break;
+          }
         }
 
         if (pumpkin_module.taskbar && pumpkin_module.taskbar_enabled) {
@@ -3919,17 +4072,32 @@ static void pumpkin_update_single_app(void) {
 
   if ((now - pumpkin_module.lastUpdate) > 50000) {
     if (pumpkin_module.fullrefresh) {
-      draw_task(0, &x, &y, &w, &h);
-      wman_update(pumpkin_module.wm, 0, 0, 0, pumpkin_module.tasks[0].width, pumpkin_module.tasks[0].height);
-      pumpkin_module.render = 1;
-    } else if (draw_task(0, &x, &y, &w, &h)) {
-      wman_update(pumpkin_module.wm, 0, x, y, w, h);
-      pumpkin_module.render = 1;
-    }
-
-    if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) {
-      if (pumpkin_module.fullrefresh) dia_refresh(pumpkin_module.dia);
-      pumpkin_module.render = 1;
+      // The back buffer isn't kept between frames, so a frame redraws the
+      // whole screen. Only make a frame when something changed: redrawing
+      // and presenting 20 times a second when idle kept the CPU and the
+      // E Ink panel busy and slowed down the app's own drawing.
+      if (draw_task(0, &x, &y, &w, &h)) pumpkin_module.render = 1;
+      if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) pumpkin_module.render = 1;
+      // and once a second anyway, in case the host lost the frame
+      if ((now - pumpkin_module.lastFrame) > 1000000) pumpkin_module.render = 1;
+      if (pumpkin_module.render) {
+        pumpkin_module.lastFrame = now;
+        pumpkin_module.dirtySince = 0;
+        wman_update(pumpkin_module.wm, 0, 0, 0, pumpkin_module.tasks[0].width, pumpkin_module.tasks[0].height);
+        if (pumpkin_module.dia) {
+          dia_refresh(pumpkin_module.dia);
+          dia_update(pumpkin_module.dia);
+        }
+      }
+    } else {
+      if (draw_task(0, &x, &y, &w, &h)) {
+        wman_update(pumpkin_module.wm, 0, x, y, w, h);
+        pumpkin_module.render = 1;
+        pumpkin_module.dirtySince = 0;
+      }
+      if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) {
+        pumpkin_module.render = 1;
+      }
     }
 
     if (pumpkin_module.render) {
@@ -3956,18 +4124,28 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
     wait = usec/1000;
     if (usec && !wait) wait = 1;
 
+    // the app asks for an event, so it has finished drawing: show the
+    // frame now instead of after waiting for input
+    if (pumpkin_module.dirtySince) {
+      pumpkin_update_single_app();
+    }
+
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
       switch (ev) {
+        case WINDOW_EXPOSE:
+          // the host window must be drawn again
+          pumpkin_module.render = 1;
+          ev = 0;
+          break;
         case WINDOW_KEYDOWN:
+          // keys from a host keyboard (also the Android one) reach the app
+          // with or without the input area, whose own buttons and keyboard
+          // send their keys directly
           pumpkin_set_key(arg1);
-          if (pumpkin_module.dia) {
-            ev = 0;
-          } else {
-            *key = arg1;
-            *mods = pumpkin_module.modMask;
-            *buttons = 0;
-            ev = MSG_KEYDOWN;
-          }
+          *key = arg1;
+          *mods = pumpkin_module.modMask;
+          *buttons = 0;
+          ev = MSG_KEYDOWN;
           break;
         case WINDOW_KEYUP:
           if (arg1 == WINDOW_KEY_F12) {
@@ -4024,6 +4202,16 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
           *mods = pumpkin_module.lastY;
           *buttons = 0;
           ev = MSG_BUTTON;
+          break;
+        case WINDOW_MOTION:
+          // Apps poll the pen (EvtGetPen), so motion is not forwarded to
+          // them, but a Graffiti stroke in the input area needs every point.
+          ev = 0;
+          if (pumpkin_module.dia) {
+            dia_stroke(pumpkin_module.dia,
+              pumpkin_module.wp->average ? calibrate_x(arg1, arg2) : arg1,
+              pumpkin_module.wp->average ? calibrate_y(arg1, arg2) : arg2);
+          }
           break;
 /*
         case WINDOW_MOTION:
@@ -4629,6 +4817,7 @@ void pumpkin_screen_dirty(WinHandle wh, int x, int y, int w, int h) {
   Boolean dbl;
   Coord sx, sy;
   int xd, yd, wd, hd;
+  int64_t now;
 
   if (!task) return;
 
@@ -4695,7 +4884,19 @@ sx = sy = 0;
     }
 
     if (pumpkin_module.mode == 1 && pumpkin_module.launched) {
-      pumpkin_update_single_app();
+      // An app usually draws a change in many small steps (a card, its
+      // border, a number) before it asks for the next event, and the
+      // frame is shown then (pumpkin_event_single_app). Showing a frame
+      // here, in the middle, made the E Ink panel refresh several times
+      // for one change, which looked like the area loading from top to
+      // bottom. An app that draws for a long time without asking for an
+      // event still gets a frame every quarter of a second.
+      now = sys_get_clock();
+      if (pumpkin_module.dirtySince == 0) {
+        pumpkin_module.dirtySince = now;
+      } else if ((now - pumpkin_module.dirtySince) > 250000) {
+        pumpkin_update_single_app();
+      }
     }
   }
 
@@ -5007,7 +5208,12 @@ void pumpkin_set_battery(int level) {
 }
 
 int pumpkin_get_battery(void) {
-  int level = 0;
+  int level;
+
+  // a level from the host (Android) wins over the default
+  if ((level = sys_get_battery(NULL)) >= 0) {
+    return level;
+  }
 
   if (mutex_lock(mutex) == 0) {
     level = pumpkin_module.battery;
@@ -6212,7 +6418,11 @@ Err SysNotifyBroadcast(SysNotifyParamType *notify) {
 
   if (mutex_lock(mutex) == 0) {
     for (i = 0, n = 0; i < pumpkin_module.num_notif; i++) {
-      if (pumpkin_module.notif[i].notifyType == notify->notifyType && pumpkin_module.notif[i].appCreator != pumpkin_get_app_creator()) {
+      // an app does not notify itself, but a system broadcast reaches every
+      // registered app: in single app mode the current app is the Launcher,
+      // which must get the 'sync' sent for a received file to install it
+      if (pumpkin_module.notif[i].notifyType == notify->notifyType &&
+          (pumpkin_module.notif[i].appCreator != pumpkin_get_app_creator() || notify->broadcaster == sysNotifyBroadcasterCode)) {
         pumpkin_id2s(pumpkin_module.notif[i].appCreator, screator);
 
         if (pumpkin_module.notif[i].ptr) {

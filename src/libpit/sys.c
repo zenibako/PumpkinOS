@@ -451,6 +451,21 @@ A name starts with an ISO 639-1 lowercase two-letter language code, or an ISO 63
 Optionally, a dot . follows the name of the character encoding such as UTF-8, or ISO-8859-1, and the @ sign followed by the name of a variant. For example, the name en_IE.UTF-8@euro describes the setup for an English system for Ireland with UTF-8 character encoding, and the Euro as the currency symbol.
 */
 
+// level and plugged state in one word, so a reader never sees a mixed pair:
+// bits 0-7 level + 1 (0 = unknown), bit 8 plugged
+static volatile int host_battery = 0;
+
+void sys_set_battery(int level, int plugged) {
+  int v = (level < 0 ? 0 : (level > 254 ? 255 : level + 1)) | (plugged ? 0x100 : 0);
+  __atomic_store_n(&host_battery, v, __ATOMIC_RELEASE);
+}
+
+int sys_get_battery(int *plugged) {
+  int v = __atomic_load_n(&host_battery, __ATOMIC_ACQUIRE);
+  if (plugged) *plugged = (v & 0x100) ? 1 : 0;
+  return (v & 0xff) - 1;
+}
+
 int sys_country(char *country, int len) {
   int r = -1;
 
@@ -2095,6 +2110,26 @@ uint64_t sys_time(void) {
 #else
   time_t t;
   return time(&t);
+#endif
+}
+
+// Host time zone, as minutes east of UTC without daylight saving, and the
+// daylight saving adjustment in effect now (also in minutes).
+int sys_timezone(int *zone, int *dst) {
+#if defined(WINDOWS) || defined(KERNEL)
+  return -1;
+#else
+  struct tm tm;
+  time_t t;
+
+  t = time(NULL);
+  if (localtime_r(&t, &tm) == NULL) {
+    return -1;
+  }
+  // tm_gmtoff already includes daylight saving
+  *dst = tm.tm_isdst > 0 ? 60 : 0;
+  *zone = (int)(tm.tm_gmtoff / 60) - *dst;
+  return 0;
 #endif
 }
 

@@ -11,6 +11,7 @@
 #include "dia.h"
 #include "debug.h"
 #include "xalloc.h"
+#include "rgb.h"
 
 #define DIA_WIDTH     160
 #define DIA_HEIGHT    272
@@ -41,6 +42,7 @@ struct dia_t {
   window_provider_t *wp;
   window_t *w;
   int first, mode, sel;
+  int pressed; // highlighted dock or toolbar button, or -1
   int width, height;
   int graffiti_height;
   int alpha_width;
@@ -48,6 +50,8 @@ struct dia_t {
   int taskbar_height;
   int button_width;
   int button_height;
+  int trim;
+  int native_kbd;
   int icon_width;
   int graffiti_alpha;
   uint64_t graffiti_t0;
@@ -55,12 +59,15 @@ struct dia_t {
   int graffiti_drawn;
   int stroke_dirty;
   int graffiti_dirty;
+  int redraw;
   int graffiti_state;
   int grail_state;
   int trigger, state;
   int dbl;
   uint32_t fg, bg;
   surface_t *surface;
+  surface_t *msurface; // 1-bit copy shown on E Ink (mono mode)
+  int mono;
   WinHandle graffiti_wh;
   WinHandle lower_wh;
   WinHandle upper_wh;
@@ -75,12 +82,57 @@ struct dia_t {
   RectangleType *bounds;
 };
 
+// Returns the pixels to upload to the input area texture. In mono mode
+// (E Ink) the area, drawn light on dark like a Palm T|X, is shown as
+// black on white with one bit per pixel: dark pixels become white and light
+// ones black. The source surface is left untouched, so a region can be
+// converted again after more is drawn on it.
+static uint8_t *dia_buffer(dia_t *dia, int x, int y, int w, int h) {
+  uint32_t black, white, c;
+  int i, j, red, green, blue, alpha, len;
+
+  if (!dia->mono || dia->msurface == NULL) {
+    return (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  }
+
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > dia->surface->width) w = dia->surface->width - x;
+  if (y + h > dia->surface->height) h = dia->surface->height - y;
+
+  black = dia->msurface->color_rgb(dia->msurface->data, 0x00, 0x00, 0x00, 0xff);
+  white = dia->msurface->color_rgb(dia->msurface->data, 0xff, 0xff, 0xff, 0xff);
+
+  for (i = 0; i < h; i++) {
+    for (j = 0; j < w; j++) {
+      c = dia->surface->getpixel(dia->surface->data, x + j, y + i);
+      dia->surface->rgb_color(dia->surface->data, c, &red, &green, &blue, &alpha);
+      dia->msurface->setpixel(dia->msurface->data, x + j, y + i, rgb2gray(red, green, blue) < 128 ? white : black);
+    }
+  }
+
+  return (uint8_t *)dia->msurface->getbuffer(dia->msurface->data, &len);
+}
+
+void dia_set_native_keyboard(dia_t *dia, int on) {
+  if (dia) dia->native_kbd = on;
+}
+
+void dia_set_mono(dia_t *dia, int mono) {
+  if (dia) {
+    dia->mono = mono;
+    if (mono && dia->msurface == NULL) {
+      dia->msurface = surface_create(dia->width, dia->graffiti_height, dia->surface->encoding);
+    }
+    dia->first = 1;
+  }
+}
+
 static void update_area(dia_t *dia, RectangleType *r, UInt16 y0) {
   uint8_t *raw;
-  int len;
 
   BmpDrawSurface(WinGetBitmap(dia->wh), r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y, dia->surface, r->topLeft.x, r->topLeft.y, true, false);
-  raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  raw = dia_buffer(dia, r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y);
   dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, r->topLeft.x, r->topLeft.y, r->extent.x, r->extent.y);
   dia->wp->draw_texture_rect(dia->w, dia->graffiti,
     r->topLeft.x, r->topLeft.y,
@@ -141,7 +193,39 @@ static void dia_invert_key(dia_t *dia, int i) {
   update_area(dia, &rect, dia->height - dia->graffiti_height);
 }
 
-dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl) {
+// A pressed dock or toolbar button is shown inverted until the pen is
+// lifted. Pressed buttons are coded as PRESS_xxx + index. The highlight is
+// taken off the button that was pressed, wherever the pen is lifted, so
+// a finger that slides off the button doesn't leave it (or a second one)
+// inverted.
+#define PRESS_TOOLBAR 0x100
+#define PRESS_HARD    0x200
+#define PRESS_UPDOWN  0x300
+
+static void dia_invert_pressed(dia_t *dia, int code) {
+  int i = code & 0xff;
+
+  switch (code & 0xf00) {
+    case PRESS_TOOLBAR: dia_invert_button(dia, i); break;
+    case PRESS_HARD:    dia_invert_hard_button(dia, i); break;
+    case PRESS_UPDOWN:  dia_invert_updown_button(dia, i); break;
+  }
+}
+
+static void dia_press(dia_t *dia, int code) {
+  if (dia->pressed != -1) dia_invert_pressed(dia, dia->pressed);
+  dia_invert_pressed(dia, code);
+  dia->pressed = code;
+}
+
+static void dia_release(dia_t *dia) {
+  if (dia->pressed != -1) {
+    dia_invert_pressed(dia, dia->pressed);
+    dia->pressed = -1;
+  }
+}
+
+dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl, int trim) {
   dia_t *dia = NULL;
   RGBColorType fg, bg;
 
@@ -150,6 +234,7 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
   if ((dia = xcalloc(1, sizeof(dia_t))) != NULL) {
     dia->wp = wp;
     dia->w = w;
+    dia->pressed = -1;
     dia->dbl = dbl;
     dia->width = DIA_WIDTH;
     dia->height = DIA_HEIGHT;
@@ -170,6 +255,13 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
       dia->button_width = 22;
       dia->icon_width = 14;  // 11*14 + 1 = 155
     }
+
+    // trim: rows taken out of the button row (the blank rows above and below
+    // the dock), so the whole screen scales exactly on the host display
+    dia->trim = trim;
+    dia->height -= trim;
+    dia->graffiti_height -= trim;
+    dia->button_height -= trim;
 
     dia_color(&fg, &bg);
     dia->surface = surface_create(dia->width, dia->graffiti_height, encoding);
@@ -209,6 +301,7 @@ static void dia_draw_bmp(UInt16 resID, Coord x, Coord y) {
 }
 
 void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
+  RectangleType clip;
   WinHandle old;
   UInt16 prev;
   Err err;
@@ -232,7 +325,19 @@ void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
   if (dia->wh == NULL) {
     if ((dia->wh = WinCreateOffscreenWindow(dia->width, dia->graffiti_height, nativeFormat, &err)) != NULL) {
       old = WinSetDrawWindow(dia->wh);
-      dia_draw_bmp(32501, 0, dia->alpha_height);
+      if (dia->trim) {
+        // toolbar row as is, then the dock trim/2 rows higher: this drops
+        // blank rows between the toolbar and the dock and below the dock
+        RctSetRectangle(&clip, 0, 0, dia->width, dia->alpha_height + dia->taskbar_height - dia->button_height);
+        WinSetClip(&clip);
+        dia_draw_bmp(32501, 0, dia->alpha_height);
+        RctSetRectangle(&clip, 0, dia->alpha_height + dia->taskbar_height - dia->button_height, dia->width, dia->button_height);
+        WinSetClip(&clip);
+        dia_draw_bmp(32501, 0, dia->alpha_height - dia->trim / 2);
+        WinResetClip();
+      } else {
+        dia_draw_bmp(32501, 0, dia->alpha_height);
+      }
       WinSetDrawWindow(old);
     }
   }
@@ -262,7 +367,7 @@ static void draw_symbol(dia_t *dia, int cond, int s, int i) {
   RectangleType rect;
   uint16_t fw, fh;
   uint8_t *raw;
-  int x, y, len;
+  int x, y;
 
   prev = WinSetDrawWindow(dia->wh);
   WinPushDrawState();
@@ -285,7 +390,7 @@ static void draw_symbol(dia_t *dia, int cond, int s, int i) {
 
   BmpDrawSurface(WinGetBitmap(dia->wh), x, y, fw, fh, dia->surface, x, y, true, false);
 
-  raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+  raw = dia_buffer(dia, x, y, fw, fh);
   dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, x, y, fw, fh);
   dia->wp->draw_texture_rect(dia->w, dia->graffiti, x, y, fw, fh, x, dia->height - dia->graffiti_height + y);
 }
@@ -324,9 +429,14 @@ void dia_set_graffiti_state(dia_t *dia, uint16_t state) {
   dia->graffiti_dirty = 1;
 }
 
+// Puts the input area on the screen again, for renderers that do not keep
+// the previous frame. The texture is current, so the area is not rebuilt
+// from its bitmaps: that would also erase a Graffiti stroke being drawn.
+// Its symbols are in the texture too and are not drawn again: drawing them
+// on every frame changed the Window Manager state while an app was drawing
+// and garbled its screen (Rally 1000's board came out black).
 void dia_refresh(dia_t *dia) {
-  dia->graffiti_dirty = 1;
-  dia->first = 1;
+  dia->redraw = 1;
 }
 
 int dia_update(dia_t *dia) {
@@ -335,7 +445,7 @@ int dia_update(dia_t *dia) {
   UInt16 prev;
   WinHandle old;
   BitmapType *bmp;
-  int len, r = 0;
+  int r = 0;
 
   now = sys_get_clock();
 
@@ -378,7 +488,7 @@ int dia_update(dia_t *dia) {
 
     BmpDrawSurface(WinGetBitmap(dia->wh), 0, 0, dia->width, dia->graffiti_height, dia->surface, 0, 0, true, false);
 
-    raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+    raw = dia_buffer(dia, 0, 0, dia->width, dia->graffiti_height);
     dia->wp->update_texture(dia->w, dia->graffiti, raw);
     if (dia->state) {
       // show whole DIA
@@ -388,12 +498,22 @@ int dia_update(dia_t *dia) {
       dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, dia->graffiti_height - dia->taskbar_height, dia->width, dia->taskbar_height, 0, dia->height - dia->taskbar_height);
     }
     dia->first = 0;
+    dia->redraw = 0;
+    r = 1;
+
+  } else if (dia->redraw) {
+    if (dia->state) {
+      dia->wp->draw_texture(dia->w, dia->graffiti, 0, dia->height - dia->graffiti_height);
+    } else {
+      dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, dia->graffiti_height - dia->taskbar_height, dia->width, dia->taskbar_height, 0, dia->height - dia->taskbar_height);
+    }
+    dia->redraw = 0;
     r = 1;
   }
 
   if (dia->stroke_dirty) {
     if (dia->xmax > dia->xmin && dia->ymax > dia->ymin) {
-      raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
+      raw = dia_buffer(dia, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1);
       dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1);
       dia->wp->draw_texture_rect(dia->w, dia->graffiti, dia->xmin, dia->ymin, dia->xmax-dia->xmin+1, dia->ymax-dia->ymin+1, 0 + dia->xmin, dia->height - dia->graffiti_height + dia->ymin);
       dia->xmin = dia->width;
@@ -421,6 +541,7 @@ int dia_finish(dia_t *dia) {
     debug(DEBUG_INFO, "DIA", "finish DIA");
     if (dia->graffiti) dia->wp->destroy_texture(dia->w, dia->graffiti);
     if (dia->surface) surface_destroy(dia->surface);
+    if (dia->msurface) surface_destroy(dia->msurface);
 
     if (dia->lower_wh) WinDeleteWindow(dia->lower_wh, false);
     if (dia->upper_wh) WinDeleteWindow(dia->upper_wh, false);
@@ -439,20 +560,28 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
   uint32_t aux;
   int i, c, glyph, r = -1;
 
+  if (!down && dia->pressed != -1) {
+    // the pen was lifted: the pressed button is drawn normal again
+    dia_release(dia);
+    r = 0;
+  }
+
   if (y >= (dia->height - dia->button_height) && y < dia->height && x >= 3 && x < dia->width - 2) {
     // hard button area
     i = (x - 3) / dia->button_width;
 
-    switch (i) {
-      case ICON_HARD1:
-      case ICON_HARD2:
-      case ICON_HARD3:
-      case ICON_HARD4:
-        dia_invert_hard_button(dia, i);
-        break;
-      case ICON_UPDOWN:
-        dia_invert_updown_button(dia, y < dia->height - dia->button_height / 2 ? 0 : 1);
-        break;
+    if (down) {
+      switch (i) {
+        case ICON_HARD1:
+        case ICON_HARD2:
+        case ICON_HARD3:
+        case ICON_HARD4:
+          dia_press(dia, PRESS_HARD + i);
+          break;
+        case ICON_UPDOWN:
+          dia_press(dia, PRESS_UPDOWN + (y < dia->height - dia->button_height / 2 ? 0 : 1));
+          break;
+      }
     }
 
     if (down) {
@@ -523,14 +652,16 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
     // taskbar area
     i = x / dia->icon_width;
 
-    switch (i) {
-      case ICON_HOME:
-      case ICON_MENU:
-      case ICON_FIND:
-      case ICON_KBD:
-      case ICON_UP_DOWN:
-        dia_invert_button(dia, i);
-        break;
+    if (down) {
+      switch (i) {
+        case ICON_HOME:
+        case ICON_MENU:
+        case ICON_FIND:
+        case ICON_KBD:
+        case ICON_UP_DOWN:
+          dia_press(dia, PRESS_TOOLBAR + i);
+          break;
+      }
     }
 
     if (down) {
@@ -570,6 +701,11 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
           //}
           break;
         case ICON_KBD:
+          if (dia->native_kbd && dia->wp->text_input) {
+            // the host's keyboard (Android) instead of the Palm one
+            dia->wp->text_input(dia->w, -1);
+            break;
+          }
           switch (dia->mode) {
             case DIA_MODE_GRAF:
               dia_set_mode(dia, (dia->graffiti_state == GRAFFITI_SHIFT || dia->graffiti_state == GRAFFITI_CAPS) ? DIA_MODE_UPPER : DIA_MODE_LOWER);
@@ -585,7 +721,7 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
           break;
         case ICON_UP_DOWN:
           if (dia->trigger) {
-            pumpkin_dia_set_state(!dia->state);
+            pumpkin_dia_user_set_state(!dia->state);
           }
           break;
       }
@@ -713,15 +849,15 @@ int dia_get_trigger(dia_t *dia) {
 
 int dia_set_state(dia_t *dia, int state) {
   uint8_t *raw;
-  int len, r = -1;
+  int r = -1;
 
   if (dia) {
     if (dia->state != state) {
       dia->state = state;
       if (dia->state == 0) {
         // erase DIA (minus taskbar) with white
-        raw = (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
         surface_rectangle(dia->surface, 0, 0, dia->width - 1, dia->graffiti_height - dia->taskbar_height - 1, 1, dia->bg);
+        raw = dia_buffer(dia, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height);
         dia->wp->update_texture_rect(dia->w, dia->graffiti, raw, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height);
         dia->wp->draw_texture_rect(dia->w, dia->graffiti, 0, 0, dia->width, dia->graffiti_height - dia->taskbar_height, 0, dia->height - dia->graffiti_height);
       }
@@ -756,6 +892,19 @@ int dia_get_graffiti_dimension(dia_t *dia, int *width, int *height) {
   if (dia && width && height) {
     *width = dia->width;
     *height = dia->graffiti_height - dia->taskbar_height;
+    r = 0;
+  }
+
+  return r;
+}
+
+// The largest the main screen gets: with the input area folded.
+int dia_get_max_main_dimension(dia_t *dia, int *width, int *height) {
+  int r = -1;
+
+  if (dia && width && height) {
+    *width = dia->width;
+    *height = dia->height - dia->taskbar_height;
     r = 0;
   }
 
@@ -811,7 +960,12 @@ void dia_draw_stroke(dia_t *dia, int x1, int y1, int x2, int y2, int alpha) {
   if (rx < 0) rx = -rx;
   if (ry < 0) ry = -ry;
 
-  c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0x00, 0x00, 0xff);
+  if (dia->mono) {
+    // mono mode inverts the area: a light stroke shows up black
+    c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0xff, 0xff, 0xff);
+  } else {
+    c = surface_color_rgb(dia->surface->encoding, dia->surface->palette, dia->surface->npalette, 0xff, 0x00, 0x00, 0xff);
+  }
   surface_line(dia->surface, dx+x1, y1, dx+x2, y2, c);
   if (rx > ry) {
     surface_line(dia->surface, dx+x1, y1-1, dx+x2, y2-1, c);
