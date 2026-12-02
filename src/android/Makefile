@@ -4,6 +4,8 @@ PROGRAM=$(BIN)/libmain$(SOEXT)
 SOURCE=main.c
 OBJS=$(SOURCE:%.c=%.o)
 
+.PHONY: all clean
+
 all: $(PROGRAM)
 
 $(PROGRAM): $(OBJS)
