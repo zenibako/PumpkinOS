@@ -145,6 +145,8 @@ static const dynamic_form_item_t rsrcFilterItems[] = {
 
 static Boolean ItemsGadgetCallback(FormGadgetTypeInCallback *gad, UInt16 cmd, void *param);
 static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title);
+static void LauncherReturned(launcher_data_t *data);
+static void ScrollIcons(Boolean down);
 
 static void ErrorDialog(char *msg, Err err, UInt16 num) {
   char cod[64], s[8];
@@ -1724,6 +1726,7 @@ static Boolean ItemsGadgetCallback(FormGadgetTypeInCallback *gad, UInt16 cmd, vo
               if (data->item[i].type == sysFileTApplication) {
                 flags = sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp;
                 SysAppLaunchEx(0, data->item[i].dbID, flags, sysAppLaunchCmdNormalLaunch, NULL, &result, data->item[i].pilot_main);
+                LauncherReturned(data);
               } else if (data->item[i].type == sysFileTpqa) {
                 if (DmGetNextDatabaseByTypeCreator(true, &searchState, sysFileTApplication, sysFileCClipper, true, &cardNo, &dbID) == errNone) {
                   SysAppLaunchCmdOpenDBType param;
@@ -2208,6 +2211,45 @@ static void updateFilter(launcher_data_t *data, FormType *frm, Boolean visible) 
   }
 }
 
+// In single app mode SysAppLaunchEx returns only when the app has quit, and
+// no appRaiseEvent follows: the Launcher is on top again, so the clock and
+// battery must keep updating.
+static void LauncherReturned(launcher_data_t *data) {
+  if (pumpkin_get_mode() == 1) {
+    data->top = true;
+    data->lastMinute = -1;
+    data->lastBattery = -1;
+  }
+}
+
+// Scrolls the icons a page down or up, as the scroll bar's page arrows do.
+static void ScrollIcons(Boolean down) {
+  FormType *frm;
+  ScrollBarType *scl;
+  EventType sclEvent;
+  Int16 value, minValue, maxValue, pageSize, newValue;
+  UInt16 sclIndex;
+
+  if ((frm = FrmGetActiveForm()) == NULL) return;
+  if ((sclIndex = FrmGetObjectIndex(frm, iconsScl)) == frmInvalidObjectId) return;
+  if ((scl = FrmGetObjectPtr(frm, sclIndex)) == NULL) return;
+  SclGetScrollBar(scl, &value, &minValue, &maxValue, &pageSize);
+  if (pageSize < 1) pageSize = 1;
+  newValue = down ? value + pageSize : value - pageSize;
+  if (newValue > maxValue) newValue = maxValue;
+  if (newValue < minValue) newValue = minValue;
+  if (newValue == value) return;
+  SclSetScrollBar(scl, newValue, minValue, maxValue, pageSize);
+  MemSet(&sclEvent, sizeof(EventType), 0);
+  sclEvent.eType = sclRepeatEvent;
+  sclEvent.data.sclRepeat.scrollBarID = FrmObjectGetField(scl, frmScrollBarObj, FormScrollBarFieldId);
+  sclEvent.data.sclRepeat.pScrollBar = scl;
+  sclEvent.data.sclRepeat.value = value;
+  sclEvent.data.sclRepeat.newValue = newValue;
+  sclEvent.data.sclRepeat.time = TimGetTicks();
+  EvtAddEventToQueue(&sclEvent);
+}
+
 static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
   RectangleType rect;
   DateTimeType dt;
@@ -2645,6 +2687,7 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         data->top = false;
         flags = sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp;
         SysAppLaunchEx(0, data->item[data->prev].dbID, flags, sysAppLaunchCmdNormalLaunch, NULL, &result, data->item[data->prev].pilot_main);
+        LauncherReturned(data);
       }
       break;
     case delCmd:
@@ -2842,6 +2885,14 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       break;
 
     case keyDownEvent:
+      switch (event->data.keyDown.chr) {
+        case vchrPageUp:
+        case vchrPageDown:
+          // the scroll buttons (the volume keys on Android) page the icons
+          ScrollIcons(event->data.keyDown.chr == vchrPageDown);
+          handled = true;
+          break;
+      }
       if (event->data.keyDown.modifiers & commandKeyMask) {
         switch (event->data.keyDown.chr) {
           case vchrRefreshState:

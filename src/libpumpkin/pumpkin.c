@@ -3084,13 +3084,17 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
   launch_request_t request;
   char name[dmDBNameLength];
   LocalID pending;
-  int r = -1;
+  int diaState, r = -1;
 
   debug(DEBUG_INFO, PUMPKINOS, "SysAppLaunch dbID 0x%08X flags 0x%04X cmd %d param %p", dbID, launchFlags, cmd, cmdPBP);
 
   if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
     if (!task || (task && dbID != task->dbID) || (launchFlags & sysAppLaunchFlagFork)) {
       pending = pumpkin_module.pending_switch;
+      // single app mode: the launched app runs until it quits, and it may
+      // open the input area (a 160x160 app does). Its caller (the Launcher)
+      // gets the input area back the way it had it.
+      diaState = (pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp)) ? pumpkin_dia_get_state() : -1;
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
       // single app mode: an app asked for a switch to another app while it
@@ -3108,6 +3112,10 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       // caller asked for before this launch (a notify launch while a hard
       // button switch is pending) is kept.
       if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = pending;
+      if ((diaState == 0 || diaState == 1) && pumpkin_dia_get_state() != diaState) {
+        debug(DEBUG_INFO, PUMPKINOS, "restoring the input area %s", diaState ? "open" : "folded");
+        pumpkin_dia_set_state(diaState);
+      }
     } else {
       debug(DEBUG_INFO, PUMPKINOS, "calling self with launchCode %d", cmd);
       sys_memset(&request, 0, sizeof(launch_request_t));
