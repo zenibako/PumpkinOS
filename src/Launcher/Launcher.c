@@ -2950,8 +2950,9 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       cols = rect.extent.x / data->cellWidth;
       data->topItem = event->data.sclRepeat.newValue * cols;
       if (data->topItem >= data->numItems) {
-        data->topItem = data->numItems-1;
+        data->topItem = data->numItems > 0 ? data->numItems - 1 : 0;
       }
+      if (data->topItem < 0) data->topItem = 0;
       if (data->topItem != data->lastTopItem) {
         data->prev = -1;
         gad = (FormGadgetTypeInCallback *)FrmGetObjectPtr(frm, gadIndex);
