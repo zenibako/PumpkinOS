@@ -4901,7 +4901,10 @@ sx = sy = 0;
       now = sys_get_clock();
       if (pumpkin_module.dirtySince == 0) {
         pumpkin_module.dirtySince = now;
-      } else if ((now - pumpkin_module.dirtySince) > 250000) {
+      } else if ((now - pumpkin_module.dirtySince) > 250000 && (now - pumpkin_module.lastUpdate) > 50000) {
+        // checked here too: an app that draws pixel by pixel (HardBall's
+        // level intro) gets here tens of thousands of times a second, and
+        // the frame could not be shown before the frame interval anyway
         pumpkin_update_single_app();
       }
     }
