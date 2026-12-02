@@ -327,10 +327,14 @@ static int fillKeyEvent(Boolean down, int key, int mods, EventType *event) {
       event->data.keyDown.modifiers |= commandKeyMask;
       break;
     case WINDOW_KEY_UP:
+      // the scroll buttons are virtual characters, as on Palm OS: apps
+      // test commandKeyMask (EvtKeydownIsVirtual) before the character
       event->data.keyDown.chr = vchrPageUp;
+      event->data.keyDown.modifiers |= commandKeyMask;
       break;
     case WINDOW_KEY_DOWN:
       event->data.keyDown.chr = vchrPageDown;
+      event->data.keyDown.modifiers |= commandKeyMask;
       break;
     case WINDOW_KEY_INS:
       event->data.keyDown.chr = vchrNativeInsert;
