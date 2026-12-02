@@ -478,6 +478,9 @@ static int libsdl_event2(libsdl_window_t *window, int wait, int *arg1, int *arg2
 
   if (window->textq_i < window->textq_n) {
     *arg1 = window->textq[window->textq_i];
+    // characters above 0x7F share their codes with the special keys
+    // (0x92 is WINDOW_KEY_F2, a hard button): mark them as characters
+    if (*arg1 >= 0x80) *arg1 |= WINDOW_KEY_CHAR;
     *arg2 = 0;
     if (!window->textq_up) {
       window->textq_up = 1;
