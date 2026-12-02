@@ -1073,6 +1073,9 @@ static void refresh(FormPtr frm, launcher_data_t *data) {
     SclSetScrollBar(scl, 0, 0, totalRows - rows, (totalRows - rows) >= rows ? rows - 1 : totalRows - rows);
     FrmShowObject(frm, objIndex);
   } else {
+    // an empty range, so the page keys can't move a hidden scroll bar
+    scl = (ScrollBarType *)FrmGetObjectPtr(frm, objIndex);
+    SclSetScrollBar(scl, 0, 0, 0, 0);
     FrmHideObject(frm, objIndex);
   }
 }
@@ -2774,8 +2777,9 @@ static void resize(FormType *frm, launcher_data_t *data) {
   } else {
     SclSetScrollBar(scl, 0, 0, 0, 0);
   }
-  // back to the top: the rows on screen changed
+  // back to the top: the rows on screen changed (and redraw on the next page)
   data->topItem = 0;
+  data->lastTopItem = -1;
   rect.topLeft.x = swidth - data->sclRect0.extent.x;
   rect.topLeft.y = data->sclRect0.topLeft.y;
   rect.extent.x = data->sclRect0.extent.x;
