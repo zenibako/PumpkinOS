@@ -21,6 +21,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.libsdl.app.SDLActivity;
 
@@ -53,6 +55,11 @@ public class PumpkinActivity extends SDLActivity {
         }
     };
 
+    // Counts down when a file received before PumpkinOS started is in
+    // vfs/app_install; getArguments, on the SDL thread, waits for it so the
+    // boot install sees the file. Null when there is nothing to wait for.
+    private volatile CountDownLatch startCopy;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         installFiles();
@@ -81,8 +88,11 @@ public class PumpkinActivity extends SDLActivity {
         }
     }
 
-    // Copies a .prc/.pdb from an intent into dir; with drop, hands it to
-    // PumpkinOS as a dropped file. Returns true if the intent carried a file.
+    // Copies a .prc/.pdb from an intent into dir on a background thread, so a
+    // slow provider can't block the UI; with drop, hands it to PumpkinOS as a
+    // dropped file when the copy is done. Without drop (PumpkinOS not running
+    // yet), PumpkinOS's start waits for the copy. Returns true if the intent
+    // carried a file.
     private boolean receive(Intent intent, File dir, boolean drop) {
         if (intent == null) {
             return false;
@@ -97,6 +107,26 @@ public class PumpkinActivity extends SDLActivity {
             return false;
         }
 
+        final Uri src = uri;
+        final File into = dir;
+        final CountDownLatch done = drop ? null : new CountDownLatch(1);
+        if (done != null) startCopy = done;
+        new Thread(() -> {
+            try {
+                copy(src, into, drop);
+            } finally {
+                if (done != null) done.countDown();
+            }
+        }, "PumpkinReceive").start();
+        return true;
+    }
+
+    private void toast(String text, int length) {
+        runOnUiThread(() -> Toast.makeText(this, text, length).show());
+    }
+
+    // the copy itself, on a background thread
+    private void copy(Uri uri, File dir, boolean drop) {
         if (drop) {
             // each received file gets its own folder, so a file whose drop
             // event is still pending is never overwritten or deleted. Folders
@@ -153,13 +183,12 @@ public class PumpkinActivity extends SDLActivity {
             if (drop) {
                 SDLActivity.onNativeDropFile(dest.getAbsolutePath());
             }
-            Toast.makeText(this, "Installing " + name, Toast.LENGTH_SHORT).show();
+            toast("Installing " + name, Toast.LENGTH_SHORT);
         } catch (IOException | SecurityException e) {
             Log.e(TAG, "could not receive " + uri, e);
             tmp.delete();
-            Toast.makeText(this, "PumpkinOS: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            toast("PumpkinOS: " + e.getMessage(), Toast.LENGTH_LONG);
         }
-        return true;
     }
 
     private String displayName(Uri uri) {
@@ -273,6 +302,16 @@ public class PumpkinActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
+        // called on the SDL thread right before PumpkinOS starts: a file still
+        // being copied into vfs/app_install must be there for the boot install
+        CountDownLatch c = startCopy;
+        if (c != null) {
+            try {
+                if (!c.await(60, TimeUnit.SECONDS)) Log.w(TAG, "received file still copying, starting anyway");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         return new String[] { rootDir().getAbsolutePath(), hostLang() };
     }
 
