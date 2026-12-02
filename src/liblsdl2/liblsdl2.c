@@ -365,6 +365,9 @@ static int map_key(libsdl_window_t *window, SDL_Event *ev) {
 #if defined(ANDROID)
           // Android's Back works like the Palm Home button
           case SDLK_AC_BACK: key = WINDOW_KEY_HOME; break;
+          // the volume keys are the Palm scroll (page) up and down buttons
+          case SDLK_VOLUMEUP: key = WINDOW_KEY_UP; break;
+          case SDLK_VOLUMEDOWN: key = WINDOW_KEY_DOWN; break;
 #endif
           case SDLK_END: key = WINDOW_KEY_END; break;
           case SDLK_INSERT: key = WINDOW_KEY_INS; break;

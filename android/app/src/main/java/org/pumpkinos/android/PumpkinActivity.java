@@ -12,6 +12,7 @@ import android.os.BatteryManager;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.widget.Toast;
 
 import java.io.File;
@@ -210,6 +211,27 @@ public class PumpkinActivity extends SDLActivity {
         String clean = sb.toString().replace("..", "_").trim();
         if (clean.isEmpty()) clean = "app";
         return clean + ext;
+    }
+
+    // SDL leaves the volume keys to Android. PumpkinOS uses them as the Palm
+    // scroll up and down buttons instead, so they don't change the volume
+    // while PumpkinOS is in front.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            try {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    SDLActivity.onNativeKeyDown(code);
+                } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                    SDLActivity.onNativeKeyUp(code);
+                }
+            } catch (UnsatisfiedLinkError e) {
+                return super.dispatchKeyEvent(event);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
