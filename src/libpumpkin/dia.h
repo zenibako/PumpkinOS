@@ -5,6 +5,25 @@
 
 typedef struct dia_t dia_t;
 
+// dock positions of the controls of a known game
+#define GAME_HARD1 0
+#define GAME_HARD2 1
+#define GAME_UP    2
+#define GAME_DOWN  3
+#define GAME_HARD3 4
+#define GAME_HARD4 5
+#define GAME_NUM   6
+
+// dock glyphs
+#define GLYPH_LEFT         1
+#define GLYPH_RIGHT        2
+#define GLYPH_UP           3
+#define GLYPH_DOWN         4
+#define GLYPH_ROTATE_LEFT  5
+#define GLYPH_ROTATE_RIGHT 6
+#define GLYPH_PAUSE        7
+#define GLYPH_DROP         8
+
 dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int dbl, int trim);
 void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds);
 void dia_refresh(dia_t *dia);
@@ -27,3 +46,4 @@ int dia_finish(dia_t *dia);
 
 void dia_set_mono(dia_t *dia, int mono);
 void dia_set_game_buttons(dia_t *dia, int mask);
+void dia_set_game_glyphs(dia_t *dia, const uint8_t *glyphs);

@@ -12,6 +12,7 @@
 #include "debug.h"
 #include "xalloc.h"
 #include "rgb.h"
+#include <math.h>
 
 #define DIA_WIDTH     160
 #define DIA_HEIGHT    272
@@ -53,6 +54,7 @@ struct dia_t {
   int trim;
   int native_kbd;
   int game_buttons; // hard buttons 1-4 (bits 0-3) the app in front reads itself
+  uint8_t game_glyphs[GAME_NUM]; // controls of a known game, GLYPH_xxx, 0 for none
   int icon_width;
   int graffiti_alpha;
   uint64_t graffiti_t0;
@@ -316,18 +318,73 @@ static void dia_triangle(int cx, int cy, int s, int dir) {
   }
 }
 
-// Draws the dock row: the up/down button always gets its arrows (its grey
-// rocker vanishes in mono mode), and a hard button the app in front reads
-// itself (KeySetMask, a game) shows an arrow instead of the app it would
+// A ring with a gap at the top, ending in an arrowhead at the gap that
+// points the way it turns: left for rotate left (counterclockwise), right
+// for rotate right. Radius r.
+static void dia_rotate_glyph(int cx, int cy, int r, int ccw) {
+  int a, t, x, y, end;
+  double rad;
+
+  // the ring leaves 75..105 degrees (the top) open
+  for (a = 105; a <= 435; a += 2) {
+    rad = a * 3.14159265 / 180.0;
+    for (t = 0; t < 2 + r / 8; t++) {
+      x = cx + (int)((r - t) * cos(rad));
+      y = cy - (int)((r - t) * sin(rad));
+      WinDrawPixel(x, y);
+    }
+  }
+  // counterclockwise the ring ends at its top right end (75 degrees) going
+  // left; clockwise it ends at its top left end (105 degrees) going right
+  end = ccw ? 75 : 105;
+  rad = end * 3.14159265 / 180.0;
+  x = cx + (int)((r - r / 16) * cos(rad));
+  y = cy - (int)((r - r / 16) * sin(rad));
+  dia_triangle(x, y, r, ccw ? 0 : 1);
+}
+
+// Draws one dock glyph centered at (cx,cy), size s, in the foreground color.
+static void dia_draw_glyph(int glyph, int cx, int cy, int s) {
+  RectangleType r;
+  int k;
+
+  switch (glyph) {
+    case GLYPH_LEFT:  dia_triangle(cx, cy, s, 0); break;
+    case GLYPH_RIGHT: dia_triangle(cx, cy, s, 1); break;
+    case GLYPH_UP:    dia_triangle(cx, cy, s, 2); break;
+    case GLYPH_DOWN:  dia_triangle(cx, cy, s, 3); break;
+    case GLYPH_ROTATE_LEFT:  dia_rotate_glyph(cx, cy, s / 2, 1); break;
+    case GLYPH_ROTATE_RIGHT: dia_rotate_glyph(cx, cy, s / 2, 0); break;
+    case GLYPH_PAUSE:
+      k = s / 5 > 2 ? s / 5 : 2;
+      RctSetRectangle(&r, cx - s / 4 - k / 2, cy - s / 3, k, (2 * s) / 3);
+      WinDrawRectangle(&r, 0);
+      RctSetRectangle(&r, cx + s / 4 - k / 2, cy - s / 3, k, (2 * s) / 3);
+      WinDrawRectangle(&r, 0);
+      break;
+    case GLYPH_DROP:
+      // a down arrow onto a bar
+      dia_triangle(cx, cy - s / 8, s, 3);
+      k = s / 8 > 2 ? s / 8 : 2;
+      RctSetRectangle(&r, cx - s / 2, cy + s / 4, s, k);
+      WinDrawRectangle(&r, 0);
+      break;
+  }
+}
+
+// Draws the dock row. A known game (dia_set_game_glyphs) gets its own
+// controls drawn on the buttons. Otherwise a hard button the app in front
+// reads itself (KeySetMask) shows an arrow instead of the app it would
 // launch: left for buttons 1 and 2, right for 3 and 4, as Palm games
-// usually use them. Light shapes on the dark taskbar color come out black
-// on white in mono mode.
+// usually use them; the up/down button always shows its arrows (its grey
+// rocker vanishes in mono mode). Light shapes on the dark taskbar color
+// come out black on white in mono mode.
 static void dia_draw_dock(dia_t *dia) {
   RGBColorType fg, bg;
   RectangleType rect, row;
   WinHandle old;
   UInt16 prev;
-  int i, y0, h, bw, s, game;
+  int i, y0, h, bw, s, b, glyph, up, down;
 
   if (dia->wh == NULL) return;
 
@@ -344,16 +401,21 @@ static void dia_draw_dock(dia_t *dia) {
 
   for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
     RctSetRectangle(&rect, i * bw, y0, bw, h);
-    game = i != ICON_UPDOWN && (dia->game_buttons & (1 << (i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1)));
     if (i == ICON_UPDOWN) {
+      up = dia->game_glyphs[GAME_UP] ? dia->game_glyphs[GAME_UP] : GLYPH_UP;
+      down = dia->game_glyphs[GAME_DOWN] ? dia->game_glyphs[GAME_DOWN] : GLYPH_DOWN;
       WinEraseRectangle(&rect, 0);
       s = (h * 2) / 5;
-      dia_triangle(i * bw + bw / 2, y0 + h / 4, s, 2);
-      dia_triangle(i * bw + bw / 2, y0 + (3 * h) / 4, s, 3);
-    } else if (game) {
+      dia_draw_glyph(up, i * bw + bw / 2, y0 + h / 4, s);
+      dia_draw_glyph(down, i * bw + bw / 2, y0 + (3 * h) / 4, s);
+      continue;
+    }
+    b = i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1; // hard button 0-3
+    glyph = dia->game_glyphs[b < 2 ? GAME_HARD1 + b : GAME_HARD3 + b - 2];
+    if (!glyph && (dia->game_buttons & (1 << b))) glyph = b < 2 ? GLYPH_LEFT : GLYPH_RIGHT;
+    if (glyph) {
       WinEraseRectangle(&rect, 0);
-      s = h / 2;
-      dia_triangle(i * bw + bw / 2, y0 + h / 2, s, i < ICON_UPDOWN ? 0 : 1);
+      dia_draw_glyph(glyph, i * bw + bw / 2, y0 + h / 2, h / 2);
     } else {
       // the button as the taskbar bitmap draws it
       WinSetClip(&rect);
@@ -368,6 +430,24 @@ static void dia_draw_dock(dia_t *dia) {
 
   RctSetRectangle(&row, 0, y0, dia->width, h);
   update_area(dia, &row, dia->height - dia->graffiti_height);
+}
+
+void dia_set_game_glyphs(dia_t *dia, const uint8_t *glyphs) {
+  static const uint8_t none[GAME_NUM] = { 0 };
+  int i, changed = 0;
+
+  if (dia == NULL) return;
+  if (glyphs == NULL) glyphs = none;
+  for (i = 0; i < GAME_NUM; i++) {
+    if (dia->game_glyphs[i] != glyphs[i]) {
+      dia->game_glyphs[i] = glyphs[i];
+      changed = 1;
+    }
+  }
+  if (changed) {
+    if (dia->pressed != -1) dia_release(dia);
+    dia_draw_dock(dia);
+  }
 }
 
 void dia_set_game_buttons(dia_t *dia, int mask) {

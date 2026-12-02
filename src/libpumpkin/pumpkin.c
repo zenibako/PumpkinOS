@@ -269,6 +269,7 @@ typedef struct {
   int64_t lastUpdate;
   int64_t lastFrame;
   int64_t dirtySince; // single app mode: when the screen got a change not shown yet
+  const uint8_t *gameGlyphs; // single app mode: dock glyphs of the known game in front
   int num_used;
   int task_order[MAX_TASKS];
   pumpkin_task_t tasks[MAX_TASKS];
@@ -3081,13 +3082,47 @@ Err SysAppLaunch(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, Me
 
 static uint32_t pumpkin_get_keymask(void);
 
+// Known games: the controls each one gives the dock buttons by default,
+// drawn on the dock while the game is in front (single app mode). Order:
+// hard 1, hard 2, up, down, hard 3, hard 4; 0 keeps the usual drawing.
+static const struct {
+  UInt32 creator;
+  uint8_t glyphs[GAME_NUM];
+} known_games[] = {
+  // Tetris Classic 1.22 (Handmark): its Key Configuration defaults
+  { 'pXtc', { GLYPH_LEFT, GLYPH_ROTATE_LEFT, GLYPH_PAUSE, GLYPH_DROP, GLYPH_ROTATE_RIGHT, GLYPH_RIGHT } },
+  { 0, { 0 } }
+};
+
+static const uint8_t *pumpkin_game_glyphs(LocalID dbID) {
+  UInt32 creator;
+  int i;
+
+  if (DmDatabaseInfo(0, dbID, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &creator) == errNone) {
+    for (i = 0; known_games[i].creator; i++) {
+      if (known_games[i].creator == creator) return known_games[i].glyphs;
+    }
+  }
+
+  return NULL;
+}
+
+static void pumpkin_set_game_glyphs(const uint8_t *glyphs) {
+  pumpkin_module.gameGlyphs = glyphs;
+  if (pumpkin_module.dia) {
+    dia_set_game_glyphs(pumpkin_module.dia, glyphs);
+    pumpkin_module.render = 1;
+  }
+}
+
 Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, MemPtr cmdPBP, UInt32 *resultP, PilotMainF pilotMain) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   launch_request_t request;
   char name[dmDBNameLength];
   LocalID pending;
   uint32_t keyMask;
-  int diaState, r = -1;
+  const uint8_t *glyphs = NULL;
+  int single, diaState, r = -1;
 
   debug(DEBUG_INFO, PUMPKINOS, "SysAppLaunch dbID 0x%08X flags 0x%04X cmd %d param %p", dbID, launchFlags, cmd, cmdPBP);
 
@@ -3097,9 +3132,15 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       // single app mode: the launched app runs until it quits, and it may
       // open the input area (a 160x160 app does). Its caller (the Launcher)
       // gets the input area back the way it had it.
-      diaState = (pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp)) ? pumpkin_dia_get_state() : -1;
-      // and its key mask (a game's KeySetMask) ends with it
+      single = pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp);
+      diaState = single ? pumpkin_dia_get_state() : -1;
+      // and its key mask (a game's KeySetMask) and dock glyphs (a known
+      // game) end with it, with or without an input area
       keyMask = pumpkin_get_keymask();
+      if (single) {
+        glyphs = pumpkin_module.gameGlyphs;
+        pumpkin_set_game_glyphs(pumpkin_game_glyphs(dbID));
+      }
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
       // single app mode: an app asked for a switch to another app while it
@@ -3109,6 +3150,10 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
         pumpkin_module.pending_switch = 0;
         if (DmDatabaseInfo(0, dbID, name, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL) == errNone) {
           debug(DEBUG_INFO, PUMPKINOS, "switching to \"%s\"", name);
+          // the app switched to starts with the caller's key mask, not the
+          // one the quitting game set, and with its own dock glyphs
+          if (pumpkin_get_keymask() != keyMask) pumpkin_keymask(keyMask);
+          pumpkin_set_game_glyphs(pumpkin_game_glyphs(dbID));
           pumpkin_launch_request(dbID, name, sysAppLaunchCmdNormalLaunch, NULL, launchFlags, NULL, 1);
         }
       }
@@ -3117,8 +3162,9 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       // caller asked for before this launch (a notify launch while a hard
       // button switch is pending) is kept.
       if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = pending;
-      if (diaState != -1 && pumpkin_get_keymask() != keyMask) {
-        pumpkin_keymask(keyMask);
+      if (single) {
+        if (pumpkin_get_keymask() != keyMask) pumpkin_keymask(keyMask);
+        pumpkin_set_game_glyphs(glyphs);
       }
       if ((diaState == 0 || diaState == 1) && pumpkin_dia_get_state() != diaState) {
         debug(DEBUG_INFO, PUMPKINOS, "restoring the input area %s", diaState ? "open" : "folded");
