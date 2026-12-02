@@ -52,6 +52,7 @@ struct dia_t {
   int button_height;
   int trim;
   int native_kbd;
+  int game_buttons; // hard buttons 1-4 (bits 0-3) the app in front reads itself
   int icon_width;
   int graffiti_alpha;
   uint64_t graffiti_t0;
@@ -300,6 +301,84 @@ static void dia_draw_bmp(UInt16 resID, Coord x, Coord y) {
   }
 }
 
+// A filled triangle pointing left (0), right (1), up (2) or down (3),
+// centered at (cx,cy), drawn with the foreground color.
+static void dia_triangle(int cx, int cy, int s, int dir) {
+  int k;
+
+  for (k = 0; k <= s / 2; k++) {
+    switch (dir) {
+      case 0: WinDrawLine(cx - s / 4 + k, cy - k, cx - s / 4 + k, cy + k); break;
+      case 1: WinDrawLine(cx + s / 4 - k, cy - k, cx + s / 4 - k, cy + k); break;
+      case 2: WinDrawLine(cx - k, cy - s / 4 + k, cx + k, cy - s / 4 + k); break;
+      case 3: WinDrawLine(cx - k, cy + s / 4 - k, cx + k, cy + s / 4 - k); break;
+    }
+  }
+}
+
+// Draws the dock row: the up/down button always gets its arrows (its grey
+// rocker vanishes in mono mode), and a hard button the app in front reads
+// itself (KeySetMask, a game) shows an arrow instead of the app it would
+// launch: left for buttons 1 and 2, right for 3 and 4, as Palm games
+// usually use them. Light shapes on the dark taskbar color come out black
+// on white in mono mode.
+static void dia_draw_dock(dia_t *dia) {
+  RGBColorType fg, bg;
+  RectangleType rect, row;
+  WinHandle old;
+  UInt16 prev;
+  int i, y0, h, bw, s, game;
+
+  if (dia->wh == NULL) return;
+
+  prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
+  old = WinSetDrawWindow(dia->wh);
+  WinPushDrawState();
+  dia_color(&fg, &bg);
+  WinSetForeColorRGB(&fg, NULL);
+  WinSetBackColorRGB(&bg, NULL);
+
+  bw = dia->button_width;
+  h = dia->button_height;
+  y0 = dia->alpha_height + dia->taskbar_height - h;
+
+  for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
+    RctSetRectangle(&rect, i * bw, y0, bw, h);
+    game = i != ICON_UPDOWN && (dia->game_buttons & (1 << (i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1)));
+    if (i == ICON_UPDOWN) {
+      WinEraseRectangle(&rect, 0);
+      s = (h * 2) / 5;
+      dia_triangle(i * bw + bw / 2, y0 + h / 4, s, 2);
+      dia_triangle(i * bw + bw / 2, y0 + (3 * h) / 4, s, 3);
+    } else if (game) {
+      WinEraseRectangle(&rect, 0);
+      s = h / 2;
+      dia_triangle(i * bw + bw / 2, y0 + h / 2, s, i < ICON_UPDOWN ? 0 : 1);
+    } else {
+      // the button as the taskbar bitmap draws it
+      WinSetClip(&rect);
+      dia_draw_bmp(32501, 0, dia->trim ? dia->alpha_height - dia->trim / 2 : dia->alpha_height);
+      WinResetClip();
+    }
+  }
+
+  WinPopDrawState();
+  WinSetDrawWindow(old);
+  WinSetCoordinateSystem(prev);
+
+  RctSetRectangle(&row, 0, y0, dia->width, h);
+  update_area(dia, &row, dia->height - dia->graffiti_height);
+}
+
+void dia_set_game_buttons(dia_t *dia, int mask) {
+  if (dia && mask != dia->game_buttons) {
+    debug(DEBUG_INFO, "DIA", "game buttons 0x%X", mask);
+    dia->game_buttons = mask;
+    if (dia->pressed != -1) dia_release(dia);
+    dia_draw_dock(dia);
+  }
+}
+
 void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
   RectangleType clip;
   WinHandle old;
@@ -339,6 +418,9 @@ void dia_set_wh(dia_t *dia, int mode, WinHandle wh, RectangleType *bounds) {
         dia_draw_bmp(32501, 0, dia->alpha_height);
       }
       WinSetDrawWindow(old);
+      WinSetCoordinateSystem(prev);
+      dia_draw_dock(dia);
+      prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
     }
   }
 

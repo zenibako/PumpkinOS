@@ -26,3 +26,4 @@ void dia_color(RGBColorType *fg, RGBColorType *bg);
 int dia_finish(dia_t *dia);
 
 void dia_set_mono(dia_t *dia, int mono);
+void dia_set_game_buttons(dia_t *dia, int mask);

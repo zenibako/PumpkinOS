@@ -3079,11 +3079,14 @@ Err SysAppLaunch(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, Me
   return SysAppLaunchEx(cardNo, dbID, launchFlags, cmd, cmdPBP, resultP, NULL);
 }
 
+static uint32_t pumpkin_get_keymask(void);
+
 Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, MemPtr cmdPBP, UInt32 *resultP, PilotMainF pilotMain) {
   pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
   launch_request_t request;
   char name[dmDBNameLength];
   LocalID pending;
+  uint32_t keyMask;
   int diaState, r = -1;
 
   debug(DEBUG_INFO, PUMPKINOS, "SysAppLaunch dbID 0x%08X flags 0x%04X cmd %d param %p", dbID, launchFlags, cmd, cmdPBP);
@@ -3095,6 +3098,8 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       // open the input area (a 160x160 app does). Its caller (the Launcher)
       // gets the input area back the way it had it.
       diaState = (pumpkin_module.mode == 1 && (launchFlags & sysAppLaunchFlagUIApp)) ? pumpkin_dia_get_state() : -1;
+      // and its key mask (a game's KeySetMask) ends with it
+      keyMask = pumpkin_get_keymask();
       *resultP = pumpkin_launch_request(dbID, name, cmd, cmdPBP, launchFlags, pilotMain, 1);
       r = 0;
       // single app mode: an app asked for a switch to another app while it
@@ -3112,6 +3117,9 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       // caller asked for before this launch (a notify launch while a hard
       // button switch is pending) is kept.
       if (!(launchFlags & sysAppLaunchFlagUIApp)) pumpkin_module.pending_switch = pending;
+      if (diaState != -1 && pumpkin_get_keymask() != keyMask) {
+        pumpkin_keymask(keyMask);
+      }
       if ((diaState == 0 || diaState == 1) && pumpkin_dia_get_state() != diaState) {
         debug(DEBUG_INFO, PUMPKINOS, "restoring the input area %s", diaState ? "open" : "folded");
         pumpkin_dia_set_state(diaState);
@@ -3970,15 +3978,36 @@ int pumpkin_sys_event(void) {
 }
 
 void pumpkin_keymask(uint32_t keyMask) {
-  int i;
+  int i, game = -1;
 
   if (mutex_lock(mutex) == 0) {
     i = pumpkin_module.current_task;
     if (i != -1) {
       pumpkin_module.tasks[i].eventKeyMask = keyMask;
+      // hard buttons 1-4 the app reads itself (a game): the dock shows
+      // them as game buttons
+      if (pumpkin_module.mode == 1) game = (~keyMask >> 3) & 0x0F; // keyBitHard1..keyBitHard4
     }
     mutex_unlock(mutex);
   }
+
+  if (game != -1 && pumpkin_module.dia) {
+    dia_set_game_buttons(pumpkin_module.dia, game);
+    pumpkin_module.render = 1;
+  }
+}
+
+static uint32_t pumpkin_get_keymask(void) {
+  uint32_t keyMask = 0xFFFFFFFF;
+  int i;
+
+  if (mutex_lock(mutex) == 0) {
+    i = pumpkin_module.current_task;
+    if (i != -1) keyMask = pumpkin_module.tasks[i].eventKeyMask;
+    mutex_unlock(mutex);
+  }
+
+  return keyMask;
 }
 
 void pumpkin_status(int *x, int *y, uint32_t *keyMask, uint32_t *modMask, uint32_t *buttonMask, uint64_t *extKeyMask) {
