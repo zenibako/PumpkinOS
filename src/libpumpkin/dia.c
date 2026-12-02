@@ -13,6 +13,7 @@
 #include "xalloc.h"
 #include "rgb.h"
 #include <math.h>
+#include "dia_glyphs.h"
 
 #define DIA_WIDTH     160
 #define DIA_HEIGHT    272
@@ -163,13 +164,43 @@ static void dia_invert_button(dia_t *dia, int i) {
   update_area(dia, &rect, dia->height - dia->graffiti_height);
 }
 
+// x and width of dock cell i (ICON_HARD1..ICON_HARD4). At double density
+// the up/down button is wider (a bigger target), the hard buttons fit the
+// 50 pixel Palm app icons.
+#define UPDOWN_WIDTH 72
+static void dock_cell(dia_t *dia, int i, int *x, int *w) {
+  int bw = dia->button_width;
+
+  if (!dia->dbl) {
+    *x = dia->dock_left + (i - 1) * bw;
+    *w = bw;
+    return;
+  }
+  *x = dia->dock_left + (i - 1) * bw + (i > ICON_UPDOWN ? UPDOWN_WIDTH - bw : 0);
+  *w = i == ICON_UPDOWN ? UPDOWN_WIDTH : bw;
+}
+
+// dock cell index at x, or -1
+static int dock_cell_at(dia_t *dia, int x) {
+  int i, cx, cw;
+
+  for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
+    dock_cell(dia, i, &cx, &cw);
+    if (x >= cx && x < cx + cw) return i;
+  }
+
+  return -1;
+}
+
 static void dia_invert_hard_button(dia_t *dia, int i) {
   RectangleType rect;
   UInt16 prev;
 
   prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
   WinHandle old = WinSetDrawWindow(dia->wh);
-  RctSetRectangle(&rect, dia->dock_left + (i - 1) * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height, dia->button_width, dia->button_height);
+  int cx, cw;
+  dock_cell(dia, i, &cx, &cw);
+  RctSetRectangle(&rect, cx, dia->alpha_height + dia->taskbar_height - dia->button_height, cw, dia->button_height);
   WinInvertRectangle(&rect, 0);
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
@@ -182,7 +213,9 @@ static void dia_invert_updown_button(dia_t *dia, int i) {
 
   prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
   WinHandle old = WinSetDrawWindow(dia->wh);
-  RctSetRectangle(&rect, dia->dock_left + 2 * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height + i * dia->button_height / 2, dia->button_width, dia->button_height / 2);
+  int cx, cw;
+  dock_cell(dia, ICON_UPDOWN, &cx, &cw);
+  RctSetRectangle(&rect, cx, dia->alpha_height + dia->taskbar_height - dia->button_height + i * dia->button_height / 2, cw, dia->button_height / 2);
   WinInvertRectangle(&rect, 0);
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
@@ -259,7 +292,8 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
       dia->alpha_height *= 2;
       dia->button_height *= 2;
       dia->button_width = 56; // room for 50 pixel wide Palm app icons
-      dia->dock_left = (dia->width - 5 * dia->button_width) / 2;
+      dia->button_width = 52;
+      dia->dock_left = (dia->width - 4 * dia->button_width - UPDOWN_WIDTH) / 2;
       dia->icon_width = 29;  // 11*29 + 1 = 320
     } else {
       dia->button_width = 22;
@@ -447,6 +481,37 @@ static void dia_rotate_glyph(int cx, int cy, int r, int ccw) {
   dia_triangle(x, y, r, ccw ? 0 : 1);
 }
 
+// Draws a Lucide glyph mask (dia_glyphs.h) centered at (cx,cy), blending
+// from the taskbar color to white by coverage: mono mode shows it dark on
+// white with smooth edges. Double density only; returns false otherwise.
+static Boolean dia_draw_mask(int glyph, int cx, int cy) {
+  RGBColorType c;
+  const uint8_t *d;
+  int x, y, w, h, x0, y0, level, a;
+
+  if (glyph <= 0 || glyph >= (int)(sizeof(dia_glyphs) / sizeof(dia_glyphs[0]))) return false;
+  if (WinGetCoordinateSystem() != kCoordinatesDouble) return false;
+  w = dia_glyphs[glyph].width;
+  h = dia_glyphs[glyph].height;
+  d = dia_glyphs[glyph].data;
+  x0 = cx - w / 2;
+  y0 = cy - h / 2;
+
+  // 16 coverage levels, one color each
+  for (level = 1; level < 16; level++) {
+    c.r = c.g = c.b = 49 + ((255 - 49) * level) / 15;
+    WinSetForeColorRGB(&c, NULL);
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        a = d[y * w + x];
+        if (((a * 15 + 127) / 255) == level) WinDrawPixel(x0 + x, y0 + y);
+      }
+    }
+  }
+
+  return true;
+}
+
 // Draws one dock glyph centered at (cx,cy), size s, in the foreground color.
 static void dia_draw_glyph(int glyph, int cx, int cy, int s) {
   RectangleType r;
@@ -534,6 +599,7 @@ static void dia_draw_dock(dia_t *dia) {
   WinHandle old;
   UInt16 prev;
   int i, y0, h, bw, s, b, glyph, up, down, ox, oy, cx;
+  (void)bw;
 
   if (dia->wh == NULL) return;
 
@@ -555,15 +621,18 @@ static void dia_draw_dock(dia_t *dia) {
   }
 
   for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
-    cx = dia->dock_left + (i - 1) * bw;
+    dock_cell(dia, i, &cx, &bw);
     RctSetRectangle(&rect, cx, y0, bw, h);
     if (i == ICON_UPDOWN) {
       up = dia->game_glyphs[GAME_UP] ? dia->game_glyphs[GAME_UP] : GLYPH_UP;
       down = dia->game_glyphs[GAME_DOWN] ? dia->game_glyphs[GAME_DOWN] : GLYPH_DOWN;
       WinEraseRectangle(&rect, 0);
       s = h / 4;
-      dia_draw_glyph(up, cx + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
-      dia_draw_glyph(down, cx + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
+      if (!dia_draw_mask(up, cx + bw / 2, y0 + h / 4) || !dia_draw_mask(down, cx + bw / 2, y0 + (3 * h) / 4)) {
+        WinEraseRectangle(&rect, 0);
+        dia_draw_glyph(up, cx + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
+        dia_draw_glyph(down, cx + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
+      }
       continue;
     }
     b = i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1; // hard button 0-3
@@ -571,8 +640,11 @@ static void dia_draw_dock(dia_t *dia) {
     if (!glyph && (dia->game_buttons & (1 << b))) glyph = b < 2 ? GLYPH_LEFT : GLYPH_RIGHT;
     WinEraseRectangle(&rect, 0);
     if (glyph) {
-      // 26 fits the 56 pixel cells; at standard density cells are 22 wide
-      dia_draw_glyph(glyph, cx + bw / 2, y0 + h / 2, dia->dbl ? 26 : (bw < h ? bw : h) - 4);
+      // Lucide glyphs at double density; at standard density cells are 22
+      // wide and get the drawn shapes
+      if (!dia_draw_mask(glyph, cx + bw / 2, y0 + h / 2)) {
+        dia_draw_glyph(glyph, cx + bw / 2, y0 + h / 2, (bw < h ? bw : h) - 4);
+      }
     } else if (dia_app_icon(dia, b, &rect)) {
       // the Palm icon of the app the button launches
     } else if (dia->dbl) {
@@ -924,9 +996,9 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
     r = 0;
   }
 
-  if (y >= (dia->height - dia->button_height) && y < dia->height && x >= dia->dock_left && x < dia->dock_left + 5 * dia->button_width) {
+  if (y >= (dia->height - dia->button_height) && y < dia->height && dock_cell_at(dia, x) != -1) {
     // hard button area
-    i = (x - dia->dock_left) / dia->button_width + 1;
+    i = dock_cell_at(dia, x);
 
     if (down) {
       switch (i) {

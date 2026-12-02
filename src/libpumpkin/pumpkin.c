@@ -4033,7 +4033,9 @@ void pumpkin_keymask(uint32_t keyMask) {
       pumpkin_module.tasks[i].eventKeyMask = keyMask;
       // hard buttons 1-4 the app reads itself (a game): the dock shows
       // them as game buttons
-      if (pumpkin_module.mode == 1) game = (~keyMask >> 3) & 0x0F; // keyBitHard1..keyBitHard4
+      // A button masked while it is held down isn't a game's: Address Book
+      // masks its own button that way to time a long press.
+      if (pumpkin_module.mode == 1) game = (~keyMask >> 3) & ~(pumpkin_module.keyMask >> 3) & 0x0F; // keyBitHard1..keyBitHard4
     }
     mutex_unlock(mutex);
   }
