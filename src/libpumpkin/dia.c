@@ -50,6 +50,7 @@ struct dia_t {
   int alpha_height;
   int taskbar_height;
   int button_width;
+  int dock_left; // x of the first dock button (hard 1)
   int button_height;
   int trim;
   int native_kbd;
@@ -87,12 +88,12 @@ struct dia_t {
 
 // Returns the pixels to upload to the input area texture. In mono mode
 // (E Ink) the area, drawn light on dark like a Palm T|X, is shown as
-// black on white with one bit per pixel: dark pixels become white and light
-// ones black. The source surface is left untouched, so a region can be
+// dark on white in grey levels: dark pixels become white and light ones
+// black. The source surface is left untouched, so a region can be
 // converted again after more is drawn on it.
 static uint8_t *dia_buffer(dia_t *dia, int x, int y, int w, int h) {
   uint32_t black, white, c;
-  int i, j, red, green, blue, alpha, len;
+  int i, j, red, green, blue, alpha, len, g;
 
   if (!dia->mono || dia->msurface == NULL) {
     return (uint8_t *)dia->surface->getbuffer(dia->surface->data, &len);
@@ -110,7 +111,12 @@ static uint8_t *dia_buffer(dia_t *dia, int x, int y, int w, int h) {
     for (j = 0; j < w; j++) {
       c = dia->surface->getpixel(dia->surface->data, x + j, y + i);
       dia->surface->rgb_color(dia->surface->data, c, &red, &green, &blue, &alpha);
-      dia->msurface->setpixel(dia->msurface->data, x + j, y + i, rgb2gray(red, green, blue) < 128 ? white : black);
+      // greys are kept, so antialiased art stays smooth: the taskbar
+      // color (49) becomes white and white becomes black
+      g = rgb2gray(red, green, blue);
+      g = g <= 49 ? 0 : ((g - 49) * 255) / (255 - 49);
+      g = 255 - g;
+      dia->msurface->setpixel(dia->msurface->data, x + j, y + i, dia->msurface->color_rgb(dia->msurface->data, g, g, g, 0xff));
     }
   }
 
@@ -163,7 +169,7 @@ static void dia_invert_hard_button(dia_t *dia, int i) {
 
   prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
   WinHandle old = WinSetDrawWindow(dia->wh);
-  RctSetRectangle(&rect, i * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height, dia->button_width, dia->button_height);
+  RctSetRectangle(&rect, dia->dock_left + (i - 1) * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height, dia->button_width, dia->button_height);
   WinInvertRectangle(&rect, 0);
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
@@ -176,7 +182,7 @@ static void dia_invert_updown_button(dia_t *dia, int i) {
 
   prev = WinSetCoordinateSystem(dia->dbl ? kCoordinatesDouble : kCoordinatesStandard);
   WinHandle old = WinSetDrawWindow(dia->wh);
-  RctSetRectangle(&rect, 3 * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height + i * dia->button_height / 2, dia->button_width, dia->button_height / 2);
+  RctSetRectangle(&rect, dia->dock_left + 2 * dia->button_width, dia->alpha_height + dia->taskbar_height - dia->button_height + i * dia->button_height / 2, dia->button_width, dia->button_height / 2);
   WinInvertRectangle(&rect, 0);
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
@@ -252,10 +258,12 @@ dia_t *dia_init(window_provider_t *wp, window_t *w, int encoding, int depth, int
       dia->alpha_width *= 2;
       dia->alpha_height *= 2;
       dia->button_height *= 2;
-      dia->button_width = 45;
+      dia->button_width = 56; // room for 50 pixel wide Palm app icons
+      dia->dock_left = (dia->width - 5 * dia->button_width) / 2;
       dia->icon_width = 29;  // 11*29 + 1 = 320
     } else {
       dia->button_width = 22;
+      dia->dock_left = 22;
       dia->icon_width = 14;  // 11*14 + 1 = 155
     }
 
@@ -318,11 +326,10 @@ static void dia_triangle(int cx, int cy, int s, int dir) {
   }
 }
 
-// Line icons for the toolbar and the dock, drawn at the input area's own
-// resolution with 2 pixel strokes (3 pixels on the Kompakt's 1.5x screen),
-// in the light foreground color: mono mode shows them black on white. They
-// replace the taskbar bitmap's art, which came out uneven in 1-bit (shaded
-// round buttons, thin and heavy strokes side by side).
+// Line icons drawn at the input area's own resolution with 2 pixel strokes
+// (3 pixels on the Kompakt's 1.5x screen), in the light foreground color:
+// mono mode shows them dark on white. The dock uses them for an app whose
+// Palm icon can't be read, and the fold arrow uses one.
 
 static void pen_rect(int x, int y, int w, int h) {
   RectangleType r;
@@ -365,35 +372,7 @@ static void pen_ring(int cx, int cy, int r, int t, int part) {
   }
 }
 
-// Icons fit a 24x24 box (toolbar) or 28x28 box (dock) at (ox,oy)
-static void icon_home(int ox, int oy) {
-  pen_line(ox + 1, oy + 11, ox + 12, oy + 1);
-  pen_line(ox + 12, oy + 1, ox + 23, oy + 11);
-  pen_frame(ox + 4, oy + 10, 16, 13);
-  pen_rect(ox + 10, oy + 15, 4, 8);
-}
-
-static void icon_menu(int ox, int oy) {
-  pen_rect(ox + 3, oy + 5, 18, 2);
-  pen_rect(ox + 3, oy + 11, 18, 2);
-  pen_rect(ox + 3, oy + 17, 18, 2);
-}
-
-static void icon_find(int ox, int oy) {
-  pen_ring(ox + 10, oy + 10, 7, 2, 0);
-  pen_line(ox + 15, oy + 15, ox + 21, oy + 21);
-  pen_line(ox + 16, oy + 15, ox + 22, oy + 21);
-}
-
-static void icon_keyboard(int ox, int oy) {
-  int k;
-  pen_frame(ox + 1, oy + 5, 22, 15);
-  for (k = 0; k < 4; k++) {
-    pen_rect(ox + 5 + k * 4, oy + 9, 2, 2);
-  }
-  pen_rect(ox + 7, oy + 14, 10, 2);
-}
-
+// Icons fit a 28x28 box at (ox,oy)
 static void icon_datebook(int ox, int oy) {
   int r, c;
   pen_frame(ox + 2, oy + 4, 24, 22);
@@ -497,6 +476,51 @@ static void dia_draw_glyph(int glyph, int cx, int cy, int s) {
   }
 }
 
+// Paints the large Palm icon (tAIB 1000) of the app hard button b (0-3)
+// launches, centered in rect, the way the taskbar draws: light on dark, so
+// the icon is drawn on white and inverted. Returns false when the app or
+// its icon can't be found.
+static Boolean dia_app_icon(dia_t *dia, int b, RectangleType *rect) {
+  static const UInt16 prefs[4] = { prefHard1CharAppCreator, prefHard2CharAppCreator, prefHard3CharAppCreator, prefHard4CharAppCreator };
+  DmSearchStateType state;
+  RGBColorType white;
+  DmOpenRef dbRef;
+  BitmapType *bmp;
+  MemHandle h;
+  LocalID dbID;
+  UInt32 creator;
+  UInt16 cardNo;
+  Coord w, hh;
+  Boolean r = false;
+
+  if (!dia->dbl) return false;
+  if ((creator = PrefGetPreference(prefs[b])) == 0) return false;
+  if (DmGetNextDatabaseByTypeCreator(true, &state, sysFileTApplication, creator, true, &cardNo, &dbID) != errNone) return false;
+  if ((dbRef = DmOpenDatabase(cardNo, dbID, dmModeReadOnly)) == NULL) return false;
+
+  if ((h = DmGet1Resource(iconType, 1000)) != NULL) {
+    if ((bmp = MemHandleLock(h)) != NULL) {
+      BmpGetDimensions(bmp, &w, &hh, NULL);
+      // dimensions are in standard coordinates, drawing is in double ones
+      w *= 2;
+      hh *= 2;
+      WinPushDrawState();
+      white.r = white.g = white.b = 255;
+      WinSetBackColorRGB(&white, NULL);
+      WinEraseRectangle(rect, 0);
+      WinPaintBitmap(bmp, rect->topLeft.x + (rect->extent.x - w) / 2, rect->topLeft.y + (rect->extent.y - hh) / 2);
+      WinInvertRectangle(rect, 0);
+      WinPopDrawState();
+      MemHandleUnlock(h);
+      r = true;
+    }
+    DmReleaseResource(h);
+  }
+  DmCloseDatabase(dbRef);
+
+  return r;
+}
+
 // Draws the dock row. A known game (dia_set_game_glyphs) gets its own
 // controls drawn on the buttons. Otherwise a hard button the app in front
 // reads itself (KeySetMask) shows an arrow instead of the app it would
@@ -509,7 +533,7 @@ static void dia_draw_dock(dia_t *dia) {
   RectangleType rect, row;
   WinHandle old;
   UInt16 prev;
-  int i, y0, h, bw, s, b, glyph, up, down, th, ox, oy;
+  int i, y0, h, bw, s, b, glyph, up, down, ox, oy, cx;
 
   if (dia->wh == NULL) return;
 
@@ -524,33 +548,22 @@ static void dia_draw_dock(dia_t *dia) {
   h = dia->button_height;
   y0 = dia->alpha_height + dia->taskbar_height - h;
 
+  // the whole row: the cells don't cover the taskbar bitmap's own buttons
   if (dia->dbl) {
-    // the toolbar: home, menu, find, keyboard
-    th = dia->taskbar_height - h;
-    for (i = 0; i < 4; i++) {
-      RctSetRectangle(&rect, i * dia->icon_width, dia->alpha_height, dia->icon_width, th);
-      WinEraseRectangle(&rect, 0);
-      ox = i * dia->icon_width + (dia->icon_width - 24) / 2;
-      oy = dia->alpha_height + (th - 24) / 2;
-      switch (i) {
-        case ICON_HOME: icon_home(ox, oy); break;
-        case ICON_MENU: icon_menu(ox, oy); break;
-        case ICON_FIND: icon_find(ox, oy); break;
-        case ICON_KBD:  icon_keyboard(ox, oy); break;
-      }
-    }
-    RctSetRectangle(&row, 0, dia->alpha_height, 4 * dia->icon_width, th);
+    RctSetRectangle(&row, 0, y0, dia->width, h);
+    WinEraseRectangle(&row, 0);
   }
 
   for (i = ICON_HARD1; i <= ICON_HARD4; i++) {
-    RctSetRectangle(&rect, i * bw, y0, bw, h);
+    cx = dia->dock_left + (i - 1) * bw;
+    RctSetRectangle(&rect, cx, y0, bw, h);
     if (i == ICON_UPDOWN) {
       up = dia->game_glyphs[GAME_UP] ? dia->game_glyphs[GAME_UP] : GLYPH_UP;
       down = dia->game_glyphs[GAME_DOWN] ? dia->game_glyphs[GAME_DOWN] : GLYPH_DOWN;
       WinEraseRectangle(&rect, 0);
       s = h / 4;
-      dia_draw_glyph(up, i * bw + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
-      dia_draw_glyph(down, i * bw + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
+      dia_draw_glyph(up, cx + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
+      dia_draw_glyph(down, cx + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
       continue;
     }
     b = i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1; // hard button 0-3
@@ -558,10 +571,12 @@ static void dia_draw_dock(dia_t *dia) {
     if (!glyph && (dia->game_buttons & (1 << b))) glyph = b < 2 ? GLYPH_LEFT : GLYPH_RIGHT;
     WinEraseRectangle(&rect, 0);
     if (glyph) {
-      dia_draw_glyph(glyph, i * bw + bw / 2, y0 + h / 2, 26);
+      dia_draw_glyph(glyph, cx + bw / 2, y0 + h / 2, 26);
+    } else if (dia_app_icon(dia, b, &rect)) {
+      // the Palm icon of the app the button launches
     } else if (dia->dbl) {
-      // the app the button launches by default
-      ox = i * bw + (bw - 28) / 2;
+      // the app the button launches by default, until its icon can be read
+      ox = cx + (bw - 28) / 2;
       oy = y0 + (h - 28) / 2;
       switch (b) {
         case 0: icon_datebook(ox, oy); break;
@@ -581,7 +596,6 @@ static void dia_draw_dock(dia_t *dia) {
   WinSetDrawWindow(old);
   WinSetCoordinateSystem(prev);
 
-  if (dia->dbl) update_area(dia, &row, dia->height - dia->graffiti_height);
   RctSetRectangle(&row, 0, y0, dia->width, h);
   update_area(dia, &row, dia->height - dia->graffiti_height);
 }
@@ -909,9 +923,9 @@ int dia_clicked(dia_t *dia, int current_task, int x, int y, int down) {
     r = 0;
   }
 
-  if (y >= (dia->height - dia->button_height) && y < dia->height && x >= 3 && x < dia->width - 2) {
+  if (y >= (dia->height - dia->button_height) && y < dia->height && x >= dia->dock_left && x < dia->dock_left + 5 * dia->button_width) {
     // hard button area
-    i = (x - 3) / dia->button_width;
+    i = (x - dia->dock_left) / dia->button_width + 1;
 
     if (down) {
       switch (i) {
