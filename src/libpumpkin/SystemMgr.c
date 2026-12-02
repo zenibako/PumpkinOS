@@ -115,6 +115,10 @@ static Boolean SysLaunchHardButtonApp(WChar chr) {
   UInt16 cardNo;
   char screator[8];
 
+  // only the phone's single app mode turns the hard buttons into app
+  // switches; elsewhere (desktop builds) command+F1-F4 stay plain keys
+  if (pumpkin_get_mode() != 1) return false;
+
   switch (chr) {
     case vchrHard1: creator = PrefGetPreference(prefHard1CharAppCreator); break;
     case vchrHard2: creator = PrefGetPreference(prefHard2CharAppCreator); break;
@@ -134,19 +138,15 @@ static Boolean SysLaunchHardButtonApp(WChar chr) {
   }
 
   debug(DEBUG_INFO, PALMOS_MODULE, "SysHandleEvent hard button launches '%s'", screator);
-  if (pumpkin_get_mode() == 1) {
-    if (pumpkin_is_root_launcher()) {
-      // from the Launcher, like tapping the app's icon
-      SysAppLaunch(cardNo, dbID, sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp, sysAppLaunchCmdNormalLaunch, NULL, &result);
-    } else {
-      // quit this app; the Launcher, which launched it, starts the new one
-      pumpkin_set_pending_switch(dbID);
-      MemSet(&appStop, sizeof(EventType), 0);
-      appStop.eType = appStopEvent;
-      EvtAddEventToQueue(&appStop);
-    }
+  if (pumpkin_is_root_launcher()) {
+    // from the Launcher, like tapping the app's icon
+    SysAppLaunch(cardNo, dbID, sysAppLaunchFlagNewGlobals | sysAppLaunchFlagUIApp, sysAppLaunchCmdNormalLaunch, NULL, &result);
   } else {
-    SysUIAppSwitch(cardNo, dbID, sysAppLaunchCmdNormalLaunch, NULL);
+    // quit this app; the Launcher, which launched it, starts the new one
+    pumpkin_set_pending_switch(dbID);
+    MemSet(&appStop, sizeof(EventType), 0);
+    appStop.eType = appStopEvent;
+    EvtAddEventToQueue(&appStop);
   }
 
   return true;
