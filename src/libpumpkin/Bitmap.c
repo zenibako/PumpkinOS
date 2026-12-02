@@ -3417,6 +3417,27 @@ BitmapType *BmpDecompressBitmap(BitmapType *bitmapP) {
   return newBmp;
 }
 
+// The next header in a bitmap family as stored, empty slot (the dummy
+// header between low and high density bitmaps) included. Rebuilding a
+// family must keep that slot; BmpGetNextBitmapAnyDensity skips it.
+static BitmapType *BmpGetNextHeaderRaw(BitmapType *bitmapP) {
+  UInt32 offset;
+
+  switch (BmpGetVersion(bitmapP)) {
+    case 1:
+      offset = BmpV1GetField(bitmapP, BitmapV1FieldNextDepthOffset);
+      return offset ? (BitmapType *)((UInt8 *)bitmapP + offset * 4) : NULL;
+    case 2:
+      offset = BmpV2GetField(bitmapP, BitmapV2FieldNextDepthOffset);
+      return offset ? (BitmapType *)((UInt8 *)bitmapP + offset * 4) : NULL;
+    case 3:
+      offset = BmpV3GetField(bitmapP, BitmapV3FieldNextBitmapOffset);
+      return offset ? (BitmapType *)((UInt8 *)bitmapP + offset) : NULL;
+    default:
+      return NULL;
+  }
+}
+
 void BmpDecompressBitmapChain(MemHandle handle, DmResType resType, DmResID resID) {
   BitmapType *bitmapP, *bmp, *oldBmp[32];
   BitmapCompressionType compression;
@@ -3486,7 +3507,7 @@ void BmpDecompressBitmapChain(MemHandle handle, DmResType resType, DmResID resID
         debug(DEBUG_TRACE, "Bitmap", "bitmap index %d V%u compression type %u, size %u", total, version, compression, headerSize + dataSize);
         compressed++;
       }
-      bmp = BmpGetNextBitmapAnyDensity(bmp);
+      bmp = BmpGetNextHeaderRaw(bmp);
     }
     totalSize += newSize[total];
   }
