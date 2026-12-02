@@ -4115,7 +4115,7 @@ static void pumpkin_update_single_app(void) {
 
   now = sys_get_clock();
 
-  if ((now - pumpkin_module.lastUpdate) > 50000) {
+  if ((now - pumpkin_module.lastUpdate) > 33000) {
     if (pumpkin_module.fullrefresh) {
       // The back buffer isn't kept between frames, so a frame redraws the
       // whole screen. Only make a frame when something changed: redrawing
@@ -4177,7 +4177,7 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
         // frames are at least 50 ms apart and the last one was too recent:
         // wait no longer than that, so the frame after the wait shows it
         // instead of waiting for input
-        int64_t left = 50000 - (int64_t)(sys_get_clock() - pumpkin_module.lastUpdate);
+        int64_t left = 33000 - (int64_t)(sys_get_clock() - pumpkin_module.lastUpdate);
         int ms = left > 0 ? (int)(left / 1000) + 1 : 1;
         if (wait > ms) wait = ms;
       }
@@ -4947,7 +4947,7 @@ sx = sy = 0;
       now = sys_get_clock();
       if (pumpkin_module.dirtySince == 0) {
         pumpkin_module.dirtySince = now;
-      } else if ((now - pumpkin_module.dirtySince) > 250000 && (now - pumpkin_module.lastUpdate) > 50000) {
+      } else if ((now - pumpkin_module.dirtySince) > 250000 && (now - pumpkin_module.lastUpdate) > 33000) {
         // checked here too: an app that draws pixel by pixel (HardBall's
         // level intro) gets here tens of thousands of times a second, and
         // the frame could not be shown before the frame interval anyway
