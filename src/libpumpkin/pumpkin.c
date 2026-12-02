@@ -4232,16 +4232,23 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
 
     // the app asks for an event, so it has finished drawing: show the
     // frame now instead of after waiting for input
-    if (pumpkin_module.dirtySince) {
+    // (also a frame waiting to be shown: one released after a hold)
+    if (pumpkin_module.dirtySince || pumpkin_module.render) {
       pumpkin_update_single_app();
-      if (pumpkin_module.dirtySince) {
-        // frames are at least 50 ms apart and the last one was too recent:
+      if (pumpkin_module.dirtySince || pumpkin_module.render) {
+        // frames are at least 33 ms apart and the last one was too recent:
         // wait no longer than that, so the frame after the wait shows it
         // instead of waiting for input
         int64_t left = 33000 - (int64_t)(sys_get_clock() - pumpkin_module.lastUpdate);
         int ms = left > 0 ? (int)(left / 1000) + 1 : 1;
         if (wait > ms) wait = ms;
       }
+    }
+    if (hold_frames_until) {
+      // frames are held: wake up when the hold runs out at the latest
+      int64_t left = (int64_t)hold_frames_until - (int64_t)sys_get_clock();
+      int ms = left > 0 ? (int)(left / 1000) + 1 : 1;
+      if (wait > ms) wait = ms;
     }
 
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
