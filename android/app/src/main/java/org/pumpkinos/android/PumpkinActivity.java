@@ -100,10 +100,12 @@ public class PumpkinActivity extends SDLActivity {
         if (drop) {
             // each received file gets its own folder, so a file whose drop
             // event is still pending is never overwritten or deleted. Folders
-            // older than a minute were copied into PumpkinOS already.
+            // older than a day were copied into PumpkinOS long ago (a drop
+            // waits only while PumpkinOS isn't running its event loop, for
+            // example while it is in the background).
             File[] old = dir.listFiles();
             if (old != null) {
-                long cutoff = System.currentTimeMillis() - 60000;
+                long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
                 for (File d : old) {
                     if (d.lastModified() < cutoff) {
                         File[] files = d.listFiles();

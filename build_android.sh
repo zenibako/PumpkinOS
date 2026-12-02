@@ -131,7 +131,7 @@ fi
 # no marker but libraries in bin: those come from a desktop build
 if [ ! -f "$MARK" ] && ls bin/*.so >/dev/null 2>&1; then
   echo "Cleaning the previous desktop build"
-  make -C src clean || true
+  make -C src clean
 fi
 
 echo "Building PumpkinOS for Android ($ABI)"

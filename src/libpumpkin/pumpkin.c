@@ -4128,6 +4128,14 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
     // frame now instead of after waiting for input
     if (pumpkin_module.dirtySince) {
       pumpkin_update_single_app();
+      if (pumpkin_module.dirtySince) {
+        // frames are at least 50 ms apart and the last one was too recent:
+        // wait no longer than that, so the frame after the wait shows it
+        // instead of waiting for input
+        int64_t left = 50000 - (int64_t)(sys_get_clock() - pumpkin_module.lastUpdate);
+        int ms = left > 0 ? (int)(left / 1000) + 1 : 1;
+        if (wait > ms) wait = ms;
+      }
     }
 
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
@@ -5208,7 +5216,7 @@ void pumpkin_set_battery(int level) {
 }
 
 int pumpkin_get_battery(void) {
-  int level;
+  int level = 0;
 
   // a level from the host (Android) wins over the default
   if ((level = sys_get_battery(NULL)) >= 0) {
