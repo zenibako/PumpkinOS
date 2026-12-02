@@ -76,8 +76,7 @@ BEGIN
   PULLDOWN "Action"
   BEGIN
     MENUITEM "Run"      runCmd "R"
-    MENUITEM "Delete"   delCmd "D"
-    MENUITEM "Delete..." deleteDlgCmd "X"
+    MENUITEM "Delete..." deleteDlgCmd "D"
     MENUITEM "Registry" registryCmd "E"
   END
 END
@@ -101,8 +100,7 @@ BEGIN
   PULLDOWN "Action"
   BEGIN
     MENUITEM "Run"      runCmd "R"
-    MENUITEM "Delete"   delCmd "D"
-    MENUITEM "Delete..." deleteDlgCmd "X"
+    MENUITEM "Delete..." deleteDlgCmd "D"
     MENUITEM "Registry" registryCmd "E"
   END
 END

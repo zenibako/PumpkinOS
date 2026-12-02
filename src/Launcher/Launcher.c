@@ -2659,9 +2659,13 @@ static void DeleteDialog(launcher_data_t *data) {
   launcher_mode_t mode;
   char msg[dmDBNameLength + 16];
   UInt16 diaState;
+  UInt32 selCreator;
 
   // the dialog is 160x160 and opens the input area: it goes back to how it was
   diaState = PINGetInputAreaState();
+
+  // the app selected in App list view, if any, is selected in the dialog
+  selCreator = (d->mode == launcher_app_small && d->prev >= 0 && d->prev < d->numItems) ? d->item[d->prev].creator : 0;
 
   // the app list has every application, whatever the current view
   mode = d->mode;
@@ -2690,7 +2694,13 @@ static void DeleteDialog(launcher_data_t *data) {
       n++;
     }
     LstSetListChoices(lst, names, n);
-    LstSetSelection(lst, n > 0 ? 0 : noListSelection);
+    // nothing selected unless an app was selected in App list view
+    sel = noListSelection;
+    for (i = 0; i < n; i++) {
+      if (selCreator && d->item[items[i]].creator == selCreator) sel = i;
+    }
+    LstSetSelection(lst, sel);
+    if (sel != noListSelection) LstMakeItemVisible(lst, sel);
 
     button = FrmDoDialog(frm);
     if (button != deleteBtn) break;
