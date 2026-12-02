@@ -586,6 +586,51 @@ static Boolean dia_app_icon(dia_t *dia, int b, RectangleType *rect) {
   return r;
 }
 
+// A subtle outline around a dock button so its touch area shows, in the
+// style of MMD's outlined buttons but light: a 1 pixel mid grey rounded
+// rectangle (radius 6) inset 2 pixels in the cell. With split set, a dashed
+// line (2 on, 2 off, like MMD's dividers) separates the top and bottom
+// halves (the up/down button). Double density only.
+static void dia_cell_border(RectangleType *cell, Boolean split) {
+  RGBColorType c;
+  int x0, y0, x1, y1, r, k, x;
+  static const int8_t arc[6] = { 6, 4, 3, 2, 1, 1 }; // corner inset by row
+
+  if (WinGetCoordinateSystem() != kCoordinatesDouble) return;
+
+  // light on the taskbar color: mono mode shows it mid grey on white
+  c.r = c.g = c.b = 49 + ((255 - 49) * 9) / 20;
+  WinSetForeColorRGB(&c, NULL);
+
+  x0 = cell->topLeft.x + 2;
+  y0 = cell->topLeft.y + 2;
+  x1 = cell->topLeft.x + cell->extent.x - 3;
+  y1 = cell->topLeft.y + cell->extent.y - 3;
+  r = 6;
+
+  WinDrawLine(x0 + r, y0, x1 - r, y0);
+  WinDrawLine(x0 + r, y1, x1 - r, y1);
+  WinDrawLine(x0, y0 + r, x0, y1 - r);
+  WinDrawLine(x1, y0 + r, x1, y1 - r);
+  for (k = 0; k < r; k++) {
+    WinDrawPixel(x0 + arc[k], y0 + k);
+    WinDrawPixel(x1 - arc[k], y0 + k);
+    WinDrawPixel(x0 + arc[k], y1 - k);
+    WinDrawPixel(x1 - arc[k], y1 - k);
+    WinDrawPixel(x0 + k, y0 + arc[k]);
+    WinDrawPixel(x1 - k, y0 + arc[k]);
+    WinDrawPixel(x0 + k, y1 - arc[k]);
+    WinDrawPixel(x1 - k, y1 - arc[k]);
+  }
+
+  if (split) {
+    k = cell->topLeft.y + cell->extent.y / 2;
+    for (x = x0 + 8; x <= x1 - 8; x += 4) {
+      WinDrawLine(x, k, x + 1, k);
+    }
+  }
+}
+
 // Draws the dock row. A known game (dia_set_game_glyphs) gets its own
 // controls drawn on the buttons. Otherwise a hard button the app in front
 // reads itself (KeySetMask) shows an arrow instead of the app it would
@@ -633,6 +678,7 @@ static void dia_draw_dock(dia_t *dia) {
         dia_draw_glyph(up, cx + bw / 2, y0 + h / 2 - s / 2 - 2, s + 4);
         dia_draw_glyph(down, cx + bw / 2, y0 + h / 2 + s / 2 + 2, s + 4);
       }
+      dia_cell_border(&rect, true);
       continue;
     }
     b = i < ICON_UPDOWN ? i - ICON_HARD1 : i - ICON_HARD1 - 1; // hard button 0-3
@@ -663,6 +709,7 @@ static void dia_draw_dock(dia_t *dia) {
       dia_draw_bmp(32501, 0, dia->trim ? dia->alpha_height - dia->trim / 2 : dia->alpha_height);
       WinResetClip();
     }
+    dia_cell_border(&rect, false);
   }
 
   WinPopDrawState();
