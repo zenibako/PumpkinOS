@@ -3205,6 +3205,7 @@ Err SysAppLaunchEx(UInt16 cardNo, LocalID dbID, UInt16 launchFlags, UInt16 cmd, 
       }
       if ((diaState == 0 || diaState == 1) && pumpkin_dia_get_state() != diaState) {
         debug(DEBUG_INFO, PUMPKINOS, "restoring the input area %s", diaState ? "open" : "folded");
+        pumpkin_hold_frames(1);
         pumpkin_dia_set_state(diaState);
       }
     } else {
@@ -4148,11 +4149,30 @@ int pumpkin_event_peek(void) {
   return thread_server_peek();
 }
 
+// While an app has quit and the input area folds back, the caller (the
+// Launcher) is redrawn at its new size: no frame is shown until it says it
+// is done (pumpkin_hold_frames(0)), or 2 seconds at most, so the screen goes
+// from the app straight to the full Launcher instead of showing the
+// uncovered area blank in between.
+static uint64_t hold_frames_until;
+
+void pumpkin_hold_frames(int hold) {
+  if (hold) {
+    hold_frames_until = sys_get_clock() + 2000000;
+  } else if (hold_frames_until) {
+    hold_frames_until = 0;
+    pumpkin_module.render = 1;
+  }
+}
+
 static void pumpkin_update_single_app(void) {
   int x, y, w, h;
   uint64_t now;
 
   now = sys_get_clock();
+  if (hold_frames_until && now >= hold_frames_until) {
+    hold_frames_until = 0;
+  }
 
   if ((now - pumpkin_module.lastUpdate) > 33000) {
     if (pumpkin_module.fullrefresh) {
@@ -4184,7 +4204,9 @@ static void pumpkin_update_single_app(void) {
       }
     }
 
-    if (pumpkin_module.render) {
+    // while frames are held the screen is updated as usual (a display
+    // change is applied here) but not shown: render stays set for later
+    if (pumpkin_module.render && !hold_frames_until) {
       if (pumpkin_module.wp->render) {
         pumpkin_module.wp->render(pumpkin_module.w);
       }
