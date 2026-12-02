@@ -3186,6 +3186,9 @@ static void CheckNotifications(void) {
   Boolean deploy = false, reload = false, updateTime = false;
   Boolean appCrashed = false, appQuit = false;
   ProgressPtr prg;
+  char deployMsg[256];
+  int deployResult;
+  FormType *frm;
 
   if (mutex_lock(data->mutex) == 0) {
     deploy = data->deploy;
@@ -3217,6 +3220,15 @@ static void CheckNotifications(void) {
     reload = true;
   }
 
+  // what the install (here or at start) did: a dialog, not a transient
+  // message, so it is still there on the E Ink screen when looked at
+  // only once the main form is up: at start this runs before it exists
+  deployResult = 0;
+  if ((frm = FrmGetActiveForm()) != NULL && FrmGetFormId(frm) == MainForm &&
+      (deployResult = pumpkin_deploy_message(deployMsg, sizeof(deployMsg))) != 0) {
+    reload = true;
+  }
+
   if (reload) {
     debug(DEBUG_INFO, "Launcher", "CheckNotifications reload");
     pumpkin_local_refresh();
@@ -3241,6 +3253,17 @@ static void CheckNotifications(void) {
     pumpkin_refresh_desktop();
   }
 
+  if (deployResult) {
+    // after the reload, so the new app is already in the list behind it.
+    // The alert is 160x160 and opens the input area: it goes back to how it
+    // was, and the title (the clock) is drawn again.
+    UInt16 diaState = PINGetInputAreaState();
+    FrmCustomAlert(deployResult == 2 ? ErrorAlert : InfoAlert, deployMsg, "", "");
+    if (diaState != PINGetInputAreaState()) PINSetInputAreaState(diaState);
+    data->lastMinute = -1;
+    data->lastBattery = -1;
+    UpdateStatus(FrmGetActiveForm(), data, true);
+  }
 }
 
 static void EventLoop(launcher_data_t *data) {

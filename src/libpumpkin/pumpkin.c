@@ -764,11 +764,47 @@ logtrap_def *logtrap_get_def(void) {
   return &pumpkin_module.ltdef;
 }
 
+// Results of installs not yet confirmed to the user: the start's install
+// of app_install happens before the Launcher runs, so the Launcher picks
+// them up with pumpkin_deploy_message.
+static deploy_report_t deploy_pending;
+
 void pumpkin_deploy_files(char *path, void (*callback)(void *data, char *msg), void *data) {
   if (mutex_lock(pumpkin_module.fs_mutex) == 0) {
-    pumpkin_deploy_files_session(pumpkin_module.session, path, callback, data);
+    pumpkin_deploy_files_report(pumpkin_module.session, path, callback, data, &deploy_pending);
     mutex_unlock(pumpkin_module.fs_mutex);
   }
+}
+
+// The confirmation for the installs since the last call, in buf; returns
+// 1 for success, 2 if anything failed, 0 if there was nothing to report.
+int pumpkin_deploy_message(char *buf, int size) {
+  deploy_report_t r;
+  int ok, len, res = 0;
+
+  buf[0] = 0;
+  if (mutex_lock(pumpkin_module.fs_mutex) == 0) {
+    r = deploy_pending;
+    sys_memset(&deploy_pending, 0, sizeof(deploy_pending));
+    mutex_unlock(pumpkin_module.fs_mutex);
+    ok = r.installed + r.updated;
+    if (ok == 1) {
+      sys_snprintf(buf, size, "%s %s.", r.last, r.updated ? "updated" : "installed");
+    } else if (ok > 1) {
+      sys_snprintf(buf, size, "Installed %d: %s.", ok, r.names);
+    }
+    if (r.failed) {
+      len = sys_strlen(buf);
+      if (r.failed == 1) {
+        sys_snprintf(buf + len, size - len, "%sCould not install %s: %s.", len ? " " : "", r.failFile, r.failReason);
+      } else {
+        sys_snprintf(buf + len, size - len, "%sCould not install %d files (%s: %s).", len ? " " : "", r.failed, r.failFile, r.failReason);
+      }
+    }
+    res = r.failed ? 2 : (ok ? 1 : 0);
+  }
+
+  return res;
 }
 
 void pumpkin_init_misc(void) {

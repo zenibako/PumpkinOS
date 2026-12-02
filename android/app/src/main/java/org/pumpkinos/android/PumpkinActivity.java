@@ -56,7 +56,7 @@ public class PumpkinActivity extends SDLActivity {
     };
 
     // Counts down when a file received before PumpkinOS started is in
-    // vfs/app_install; getArguments, on the SDL thread, waits for it so the
+    // vfs/app_receive; getArguments, on the SDL thread, waits for it so the
     // boot install sees the file. Null when there is nothing to wait for.
     private volatile CountDownLatch startCopy;
 
@@ -64,9 +64,9 @@ public class PumpkinActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         installFiles();
         // a Palm app opened with PumpkinOS while it was not running: put it in
-        // vfs/app_install, which PumpkinOS installs when it starts
+        // vfs/app_receive, which PumpkinOS installs (and confirms) when it starts
         Intent intent = getIntent();
-        if (receive(intent, new File(rootDir(), "vfs/app_install"), false)) {
+        if (receive(intent, new File(rootDir(), "vfs/app_receive"), false)) {
             // keep SDLActivity from passing the content: URI on as a file
             setIntent(new Intent(Intent.ACTION_MAIN));
         }
@@ -84,7 +84,7 @@ public class PumpkinActivity extends SDLActivity {
         if (SDLActivity.mSDLThread != null) {
             receive(intent, new File(getCacheDir(), "incoming"), true);
         } else {
-            receive(intent, new File(rootDir(), "vfs/app_install"), false);
+            receive(intent, new File(rootDir(), "vfs/app_receive"), false);
         }
     }
 
@@ -183,7 +183,7 @@ public class PumpkinActivity extends SDLActivity {
             if (drop) {
                 SDLActivity.onNativeDropFile(dest.getAbsolutePath());
             }
-            toast("Installing " + name, Toast.LENGTH_SHORT);
+            // PumpkinOS confirms the install itself, in a dialog
         } catch (IOException | SecurityException e) {
             Log.e(TAG, "could not receive " + uri, e);
             tmp.delete();
@@ -303,7 +303,7 @@ public class PumpkinActivity extends SDLActivity {
     @Override
     protected String[] getArguments() {
         // called on the SDL thread right before PumpkinOS starts: a file still
-        // being copied into vfs/app_install must be there for the boot install
+        // being copied into vfs/app_receive must be there for the boot install
         CountDownLatch c = startCopy;
         if (c != null) {
             try {
@@ -350,6 +350,7 @@ public class PumpkinActivity extends SDLActivity {
             copyAssets(getAssets(), ASSETS, root, "");
             // PumpkinOS expects these to exist
             new File(root, "vfs/app_install").mkdirs();
+            new File(root, "vfs/app_receive").mkdirs();
             new File(root, "vfs/app_storage").mkdirs();
             new File(root, "vfs/app_card/PALM/Programs").mkdirs();
             writeStamp(stamp, version);

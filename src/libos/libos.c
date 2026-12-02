@@ -248,7 +248,15 @@ static int libos_action(void *arg) {
   pumpkin_set_depth(data->depth);
 
   debug(DEBUG_INFO, PUMPKINOS, "deploying applications");
-  pumpkin_deploy_files("/app_install", NULL, NULL);
+  {
+    // PumpkinOS's own apps (installed again after an update) are not
+    // reported; files the host received (Android's "Open with" while
+    // PumpkinOS was not running) are, and the Launcher confirms them
+    char msg[256];
+    pumpkin_deploy_files("/app_install", NULL, NULL);
+    pumpkin_deploy_message(msg, sizeof(msg));
+    pumpkin_deploy_files("/app_receive", NULL, NULL);
+  }
   pumpkin_init_misc();
   libos_set_buttons(data->buttons);
   pumpkin_load_plugins();

@@ -98,7 +98,7 @@ void pumpkin_registry_create(UInt32 creator) {
   pumpkin_reg_set(creator, regHeapID, &regHeap, sizeof(RegHeapType));
 }
 
-static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data) {
+static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data, char *outName, int *updated, const char **reason) {
   vfs_file_t *f;
   LocalID dbID;
   UInt32 type, creator;
@@ -107,7 +107,11 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void 
   uint8_t *p;
   int r = -1;
 
+  *reason = "not a Palm app or database";
+  *updated = 0;
+  outName[0] = 0;
   if (path && (ext = getext(path)) != NULL && (!sys_strcasecmp(ext, "prc") || !sys_strcasecmp(ext, "pdb") || !sys_strcasecmp(ext, "pqa"))) {
+    *reason = "could not read the file";
     if ((f = vfs_open(session, path, VFS_READ)) != NULL) {
       size = vfs_seek(f, 0, 1);
       hsize = 78;
@@ -118,9 +122,11 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void 
             sys_memset(name, 0, dmDBNameLength);
             sys_memcpy(name, p, dmDBNameLength - 1);
             if (name[0]) {
+              sys_strncpy(outName, name, dmDBNameLength - 1);
               if ((dbID = DmFindDatabase(0, name)) != 0) {
                 debug(DEBUG_INFO, PUMPKINOS, "deleting old version of \"%s\"", name);
                 DmDeleteDatabase(0, dbID);
+                *updated = 1;
               }
               if (vfs_read(f, p + hsize, size - hsize) == size - hsize) {
                 get4b(&type, p, dmDBNameLength + 28);
@@ -139,10 +145,12 @@ static int pumpkin_deploy_file_session(vfs_session_t *session, char *path, void 
                   }
                 } else {
                   debug(DEBUG_ERROR, PUMPKINOS, "error installing \"%s\"", name);
+                  *reason = "the database is damaged";
                 }
               }
             } else {
               debug(DEBUG_ERROR, PUMPKINOS, "empty name");
+              *reason = "the database has no name";
             }
           }
           sys_free(p);
@@ -192,11 +200,36 @@ int pumpkin_deploy_from_image(vfs_session_t *session, uint8_t *p, uint32_t size)
   return r;
 }
 
+static void report_add(deploy_report_t *report, char *file, char *name, int ok, int updated, const char *reason) {
+  int len;
+
+  if (report == NULL) return;
+  if (ok) {
+    if (updated) report->updated++; else report->installed++;
+    sys_strncpy(report->last, name, sizeof(report->last) - 1);
+    len = sys_strlen(report->names);
+    if (len + sys_strlen(name) + 3 < (int)sizeof(report->names)) {
+      if (len) sys_strcat(report->names, ", ");
+      sys_strcat(report->names, name);
+    }
+  } else {
+    if (report->failed++ == 0) {
+      sys_strncpy(report->failFile, file, sizeof(report->failFile) - 1);
+      sys_strncpy(report->failReason, reason, sizeof(report->failReason) - 1);
+    }
+  }
+}
+
 int pumpkin_deploy_files_session(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data) {
+  return pumpkin_deploy_files_report(session, path, callback, data, NULL);
+}
+
+int pumpkin_deploy_files_report(vfs_session_t *session, char *path, void (*callback)(void *data, char *msg), void *data, deploy_report_t *report) {
   vfs_dir_t *dir;
   vfs_ent_t *ent;
-  char *ext, buf[VFS_PATH];
-  int rr, r = -1;
+  char *ext, buf[VFS_PATH], name[dmDBNameLength];
+  const char *reason;
+  int rr, updated, r = -1;
 
   if (path) {
     if ((dir = vfs_opendir(session, path)) != NULL) {
@@ -209,7 +242,8 @@ int pumpkin_deploy_files_session(vfs_session_t *session, char *path, void (*call
         sys_snprintf(buf, sizeof(buf)-1, "%s/%s", path, ent->name);
         if (!sys_strcasecmp(ext, "prc") || !sys_strcasecmp(ext, "pdb") || !sys_strcasecmp(ext, "pqa")) {
           if (callback) callback(data, ent->name);
-          rr = pumpkin_deploy_file_session(session, buf, callback, data);
+          rr = pumpkin_deploy_file_session(session, buf, callback, data, name, &updated, &reason);
+          report_add(report, ent->name, name, rr == 0, updated, reason);
           vfs_unlink(session, buf);
           if (rr == 0) {
             r++;
@@ -218,6 +252,7 @@ int pumpkin_deploy_files_session(vfs_session_t *session, char *path, void (*call
           }
         } else {
           vfs_unlink(session, buf);
+          report_add(report, ent->name, NULL, 0, 0, "not a Palm app or database");
           debug(DEBUG_ERROR, PUMPKINOS, "pumpkin_deploy_files: cannot deploy file \"%s\"", ent->name);
         }
       }
