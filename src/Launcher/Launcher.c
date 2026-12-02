@@ -2609,6 +2609,109 @@ static void deleteApplication(launcher_item_t *item) {
   }
 }
 
+// The menu of the Launcher's current view.
+static UInt16 LauncherMenu(launcher_data_t *data) {
+  switch (data->mode) {
+    case launcher_app_small: return pumpkin_get_mode() == 0 ? AppListMenu : ReducedAppListMenu;
+    case launcher_task: return TaskMenu;
+    default: return pumpkin_get_mode() == 0 ? MainMenu : ReducedMainMenu;
+  }
+}
+
+// Page keys scroll the Delete dialog's list.
+static Boolean DeleteFormHandleEvent(EventType *event) {
+  FormType *frm;
+  ListType *lst;
+  Int16 n, sel;
+
+  if (event->eType == keyDownEvent &&
+      (event->data.keyDown.chr == vchrPageUp || event->data.keyDown.chr == vchrPageDown)) {
+    frm = FrmGetActiveForm();
+    lst = (ListType *)FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, deleteLst));
+    // a page at a time, moving the selection with it so it stays in view
+    n = LstGetVisibleItems(lst);
+    n = n > 1 ? n - 1 : 1;
+    sel = LstGetSelection(lst);
+    if (sel == noListSelection) sel = 0;
+    if (event->data.keyDown.chr == vchrPageUp) sel = sel > n ? sel - n : 0;
+    else sel = sel + n < LstGetNumberOfItems(lst) ? sel + n : LstGetNumberOfItems(lst) - 1;
+    if (LstGetNumberOfItems(lst) > 0) {
+      LstSetSelection(lst, sel);
+      LstMakeItemVisible(lst, sel);
+      LstDrawList(lst);
+    }
+    return true;
+  }
+
+  return false;
+}
+
+// Palm OS Launcher's App > Delete: a list of the applications that can be
+// deleted; Delete asks "Delete <name>?" (No is the default, so Home or a
+// stray key never confirms) and the list is built again after each one.
+static void DeleteDialog(launcher_data_t *data) {
+  FormType *frm;
+  ListType *lst;
+  launcher_data_t *d = data;
+  char **names = NULL;
+  UInt16 *items = NULL;
+  UInt16 i, n, button, attr, sel;
+  launcher_mode_t mode;
+  char msg[dmDBNameLength + 16];
+  UInt16 diaState;
+
+  // the dialog is 160x160 and opens the input area: it goes back to how it was
+  diaState = PINGetInputAreaState();
+
+  // the app list has every application, whatever the current view
+  mode = d->mode;
+  d->mode = launcher_app;
+  launcherScan(d);
+
+  if ((frm = FrmInitForm(DeleteForm)) == NULL) {
+    d->mode = mode;
+    launcherScan(d);
+    return;
+  }
+  FrmSetEventHandler(frm, DeleteFormHandleEvent);
+  lst = (ListType *)FrmGetObjectPtr(frm, FrmGetObjectIndex(frm, deleteLst));
+  names = MemPtrNew(d->numItems * sizeof(char *) + 1);
+  items = MemPtrNew(d->numItems * sizeof(UInt16) + 1);
+
+  for (;;) {
+    for (i = 0, n = 0; i < d->numItems; i++) {
+      if (d->item[i].type != sysFileTApplication) continue;
+      if (d->item[i].creator == AppID || d->item[i].creator == 'Pref') continue;
+      attr = 0;
+      DmDatabaseInfo(0, d->item[i].dbID, NULL, &attr, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+      if (attr & dmHdrAttrReadOnly) continue; // in ROM
+      names[n] = d->item[i].name;
+      items[n] = i;
+      n++;
+    }
+    LstSetListChoices(lst, names, n);
+    LstSetSelection(lst, n > 0 ? 0 : noListSelection);
+
+    button = FrmDoDialog(frm);
+    if (button != deleteBtn) break;
+    sel = LstGetSelection(lst);
+    if (sel == noListSelection || sel >= n) continue;
+    StrPrintF(msg, "Delete %s?", names[sel]);
+    if (FrmCustomAlert(QuestionAlert, msg, "", "") == 0) {
+      deleteApplication(&d->item[items[sel]]);
+      launcherScan(d);
+    }
+  }
+
+  FrmDeleteForm(frm);
+  MemPtrFree(names);
+  MemPtrFree(items);
+  if (diaState != PINGetInputAreaState()) PINSetInputAreaState(diaState);
+  d->mode = mode;
+  d->prev = -1;
+  launcherScan(d);
+}
+
 static void MenuEvent(UInt16 id, launcher_data_t *data) {
   FormPtr frm;
   UInt16 flags;
@@ -2695,6 +2798,12 @@ static void MenuEvent(UInt16 id, launcher_data_t *data) {
         SysAppLaunchEx(0, data->item[data->prev].dbID, flags, sysAppLaunchCmdNormalLaunch, NULL, &result, data->item[data->prev].pilot_main);
         LauncherReturned(data);
       }
+      break;
+    case deleteDlgCmd:
+      DeleteDialog(data);
+      frm = FrmGetActiveForm();
+      refresh(frm, data);
+      UpdateStatus(frm, data, true);
       break;
     case delCmd:
       if (data->mode == launcher_app_small && data->prev >= 0) {
@@ -2837,7 +2946,9 @@ static Boolean MainFormHandleEvent(EventPtr event) {
     case frmOpenEvent:
     case frmUpdateEvent:
       frm = FrmGetActiveForm();
-      FrmSetMenu(frm, pumpkin_get_mode() == 0 ? MainMenu : ReducedMainMenu);
+      // the current view's menu: a redraw (the input area folding when an app
+      // quits) must not swap App list's Action menu for the main one
+      FrmSetMenu(frm, LauncherMenu(data));
       FreeTitle(frm);
       gadIndex = FrmGetObjectIndex(frm, iconsGad);
       FrmGetObjectBounds(frm, gadIndex, &data->gadRect);
