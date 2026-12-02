@@ -108,6 +108,8 @@ typedef struct {
   Int16 lastMinute;
   Int16 lastBattery;
   RectangleType gadRect, sclRect;
+  RectangleType gadRect0, sclRect0; // as in the form resource (160x160)
+  Boolean haveRect0;
   UInt32 filterDbType, filterCreator, filterResType, filterId;
   Boolean filterRsrc;
   LocalID dbID;
@@ -2753,10 +2755,10 @@ static void resize(FormType *frm, launcher_data_t *data) {
 
   // gadget
   objIndex = FrmGetObjectIndex(frm, iconsGad);
-  rect.topLeft.x = data->gadRect.topLeft.x;
-  rect.topLeft.y = data->gadRect.topLeft.y;
-  rect.extent.x = data->gadRect.extent.x + (swidth  - 160);
-  rect.extent.y = data->gadRect.extent.y + (sheight - 160);
+  rect.topLeft.x = data->gadRect0.topLeft.x;
+  rect.topLeft.y = data->gadRect0.topLeft.y;
+  rect.extent.x = data->gadRect0.extent.x + (swidth  - 160);
+  rect.extent.y = data->gadRect0.extent.y + (sheight - 160);
   FrmSetObjectBounds(frm, objIndex, &rect);
   FrmGetObjectBounds(frm, objIndex, &data->gadRect);
 
@@ -2769,11 +2771,15 @@ static void resize(FormType *frm, launcher_data_t *data) {
   totalRows = (data->numItems + cols - 1) / cols;
   if (totalRows > rows) {
     SclSetScrollBar(scl, 0, 0, totalRows - rows, (totalRows - rows) >= rows ? rows - 1 : totalRows - rows);
+  } else {
+    SclSetScrollBar(scl, 0, 0, 0, 0);
   }
-  rect.topLeft.x = swidth - data->sclRect.extent.x;
-  rect.topLeft.y = data->sclRect.topLeft.y;
-  rect.extent.x = data->sclRect.extent.x;
-  rect.extent.y = data->sclRect.extent.y + (sheight - 160);
+  // back to the top: the rows on screen changed
+  data->topItem = 0;
+  rect.topLeft.x = swidth - data->sclRect0.extent.x;
+  rect.topLeft.y = data->sclRect0.topLeft.y;
+  rect.extent.x = data->sclRect0.extent.x;
+  rect.extent.y = data->sclRect0.extent.y + (sheight - 160);
   FrmSetObjectBounds(frm, objIndex, &rect);
 
   FrmSetUsable(frm, objIndex, totalRows > rows);
@@ -2832,6 +2838,12 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       FrmGetObjectBounds(frm, gadIndex, &data->gadRect);
       sclIndex = FrmGetObjectIndex(frm, iconsScl);
       FrmGetObjectBounds(frm, sclIndex, &data->sclRect);
+      if (!data->haveRect0) {
+        // resize() grows these from the form's own 160x160 layout
+        data->gadRect0 = data->gadRect;
+        data->sclRect0 = data->sclRect;
+        data->haveRect0 = true;
+      }
       if (event->eType == frmOpenEvent) {
         FrmSetDIAPolicyAttr(frm, frmDIAPolicyCustom);
         PINSetInputTriggerState(pinInputTriggerEnabled);
