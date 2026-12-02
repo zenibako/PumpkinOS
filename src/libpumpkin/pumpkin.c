@@ -268,6 +268,7 @@ typedef struct {
   uint32_t lockKey, lockModifiers;
   int64_t lastUpdate;
   int64_t lastFrame;
+  int64_t dirtySince; // single app mode: when the screen got a change not shown yet
   int num_used;
   int task_order[MAX_TASKS];
   pumpkin_task_t tasks[MAX_TASKS];
@@ -4171,6 +4172,7 @@ static void pumpkin_update_single_app(void) {
       if ((now - pumpkin_module.lastFrame) > 1000000) pumpkin_module.render = 1;
       if (pumpkin_module.render) {
         pumpkin_module.lastFrame = now;
+        pumpkin_module.dirtySince = 0;
         wman_update(pumpkin_module.wm, 0, 0, 0, pumpkin_module.tasks[0].width, pumpkin_module.tasks[0].height);
         if (pumpkin_module.dia) {
           dia_refresh(pumpkin_module.dia);
@@ -4181,6 +4183,7 @@ static void pumpkin_update_single_app(void) {
       if (draw_task(0, &x, &y, &w, &h)) {
         wman_update(pumpkin_module.wm, 0, x, y, w, h);
         pumpkin_module.render = 1;
+        pumpkin_module.dirtySince = 0;
       }
       if (pumpkin_module.dia && dia_update(pumpkin_module.dia)) {
         pumpkin_module.render = 1;
@@ -4210,6 +4213,12 @@ static int pumpkin_event_single_app(int *key, int *mods, int *buttons, uint8_t *
   } else {
     wait = usec/1000;
     if (usec && !wait) wait = 1;
+
+    // the app asks for an event, so it has finished drawing: show the
+    // frame now instead of after waiting for input
+    if (pumpkin_module.dirtySince) {
+      pumpkin_update_single_app();
+    }
 
     if ((ev = pumpkin_module.wp->event2(pumpkin_module.w, wait, &arg1, &arg2)) > 0) {
       switch (ev) {
@@ -4898,6 +4907,7 @@ void pumpkin_screen_dirty(WinHandle wh, int x, int y, int w, int h) {
   Boolean dbl;
   Coord sx, sy;
   int xd, yd, wd, hd;
+  int64_t now;
 
   if (!task) return;
 
@@ -4964,7 +4974,19 @@ sx = sy = 0;
     }
 
     if (pumpkin_module.mode == 1 && pumpkin_module.launched) {
-      pumpkin_update_single_app();
+      // An app usually draws a change in many small steps (a card, its
+      // border, a number) before it asks for the next event, and the
+      // frame is shown then (pumpkin_event_single_app). Showing a frame
+      // here, in the middle, made the E Ink panel refresh several times
+      // for one change, which looked like the area loading from top to
+      // bottom. An app that draws for a long time without asking for an
+      // event still gets a frame every quarter of a second.
+      now = sys_get_clock();
+      if (pumpkin_module.dirtySince == 0) {
+        pumpkin_module.dirtySince = now;
+      } else if ((now - pumpkin_module.dirtySince) > 250000) {
+        pumpkin_update_single_app();
+      }
     }
   }
 
