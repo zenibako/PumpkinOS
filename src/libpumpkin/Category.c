@@ -308,10 +308,17 @@ UInt16 CategoryGetNext(DmOpenRef db, UInt16 index) {
   if (db && (appInfoID = DmGetAppInfoID(db)) != 0) {
     h = MemLocalIDToHandle(appInfoID);
     if ((appInfo = MemHandleLock(h)) != NULL) {
-      for (count = 0, index++; count < dmRecNumCategories; count++) {
-        if (index >= dmRecNumCategories) index = 0;
+      // As on Palm OS: the next category that has a name, starting with the
+      // first after dmAllCategories, and dmAllCategories after the last.
+      // Apps loop until they get dmAllCategories (To Do, Memo Pad and
+      // Address Book showing the next category when their button is
+      // pressed again): wrapping around to the first category instead made
+      // them loop forever when no category had anything to show.
+      index = (index == dmAllCategories) ? 0 : index + 1;
+      for (count = 0; index < dmRecNumCategories; index++, count++) {
         if (appInfo->categoryLabels[index][0]) break;
       }
+      if (index >= dmRecNumCategories) index = dmAllCategories;
       MemHandleUnlock(h);
     }
   }
