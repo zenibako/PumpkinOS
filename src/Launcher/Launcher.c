@@ -1058,6 +1058,7 @@ static void refresh(FormPtr frm, launcher_data_t *data) {
   Int16 cols, rows, totalRows;
 
   data->topItem = 0;
+  data->lastTopItem = -1;
   objIndex = FrmGetObjectIndex(frm, iconsGad);
   gad = (FormGadgetTypeInCallback *)FrmGetObjectPtr(frm, objIndex);
   ItemsGadgetCallback(gad, formGadgetDrawCmd, NULL);
@@ -2300,17 +2301,17 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
     case launcher_db:
       if (title) FrmSetTitle(frm, "Databases");
       updateFilter(data, frm, true);
-      if (update || batteryChanged) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rsrc:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, true);
-      if (update || batteryChanged) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_rec:
       if (title) FrmSetTitle(frm, data->name);
       updateFilter(data, frm, false);
-      if (update || batteryChanged) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
     case launcher_file:
       if (title) {
@@ -2346,7 +2347,7 @@ static void UpdateStatus(FormPtr frm, launcher_data_t *data, Boolean title) {
     case launcher_task:
       if (title) FrmSetTitle(frm, "Tasks");
       updateFilter(data, frm, false);
-      if (update || batteryChanged) DrawBattery(true);
+      if (title || update || batteryChanged) DrawBattery(true);
       break;
   }
 }
