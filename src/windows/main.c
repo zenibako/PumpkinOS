@@ -49,6 +49,7 @@ typedef struct {
   win_event_t events[MAX_EVENTS];
   int num_ev, ie, oe, down;
   int x, y, buttons;
+  int wheel; // wheel delta not yet sent (less than a notch)
   int last_key;
   uint64_t last_timestamp;
 } win_window_t;
@@ -215,15 +216,24 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
       putEvent(window, &ev);
       return 0;
 
-    case WM_MOUSEWHEEL:
+    case WM_MOUSEWHEEL: {
+      POINT pt;
       window = (win_window_t *)GetProp(hwnd, WINDOW_PROP);
+      // partial deltas (precision touchpads) add up to whole notches
+      window->wheel += GET_WHEEL_DELTA_WPARAM(wParam);
       ev.ev = WINDOW_WHEEL;
       ev.arg1 = 0;
-      ev.arg2 = GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
-      window->x = GET_X_LPARAM(lParam);
-      window->y = GET_X_LPARAM(lParam);
-      putEvent(window, &ev);
+      ev.arg2 = window->wheel / WHEEL_DELTA;
+      window->wheel -= ev.arg2 * WHEEL_DELTA;
+      // the message has screen coordinates; the others store client ones
+      pt.x = GET_X_LPARAM(lParam);
+      pt.y = GET_Y_LPARAM(lParam);
+      ScreenToClient(hwnd, &pt);
+      window->x = pt.x;
+      window->y = pt.y;
+      if (ev.arg2) putEvent(window, &ev);
       return 0;
+    }
 
     case WM_LBUTTONDOWN:
       debug(DEBUG_TRACE, "Windows", "button 1 down %d %d", GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
