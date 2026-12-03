@@ -2227,7 +2227,6 @@ void FrmSetMenu(FormType *formP, UInt16 menuRscID) {
 
 Boolean FrmValidatePtr(const FormType *formP) {
   // system use only
-  debug(DEBUG_ERROR, "Form", "FrmValidatePtr not implemented");
   return formP != NULL && formP->magic == FORM_MAGIC;
 }
 
