@@ -240,6 +240,7 @@ int pumpkin_set_local_storage(local_storage_key_t key, void *p);
 void *pumpkin_get_local_storage(local_storage_key_t key);
 void pumpkin_deploy_files(char *path, void (*callback)(void *data, char *msg), void *data);
 int pumpkin_deploy_message(char *buf, int size);
+void pumpkin_hold_frames(int hold);
 void pumpkin_init_misc(void);
 void pumpkin_send_deploy(void);
 void pumpkin_local_refresh(void);

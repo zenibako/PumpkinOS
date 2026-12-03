@@ -3003,6 +3003,8 @@ static Boolean MainFormHandleEvent(EventPtr event) {
       FrmDrawForm(frm);
 
       UpdateStatus(frm, data, true);
+      // fully drawn at its size: frames held while an app quit can show now
+      pumpkin_hold_frames(0);
 
       if (!data->armPluginWarning) {
         if (pumpkin_get_plugin(armPluginType, sysAnyPluginId) == NULL) {

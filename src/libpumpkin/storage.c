@@ -4362,6 +4362,17 @@ Err VFSFileDBGetResource(FileRef ref, DmResType type, DmResID resID, MemHandle *
   return err;
 }
 
+// (uniqueID, record index) pairs, sorted to find repeated IDs in an image
+typedef struct {
+  UInt32 uniqueID, index;
+} image_id_t;
+
+static int image_id_compare(const void *a, const void *b) {
+  const image_id_t *x = (const image_id_t *)a, *y = (const image_id_t *)b;
+  if (x->uniqueID != y->uniqueID) return x->uniqueID < y->uniqueID ? -1 : 1;
+  return x->index < y->index ? -1 : (x->index > y->index ? 1 : 0);
+}
+
 Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
   storage_t *sto = (storage_t *)pumpkin_get_local_storage(sto_key);
   storage_db_t *db;
@@ -4372,6 +4383,9 @@ Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
   UInt16 *resIDs, *attrs;
   UInt8 *database, dummy8;
   MemHandle appInfoH, sortInfoH;
+  Boolean *keepID;
+  image_id_t *ids;
+  UInt32 nextID;
   void *appInfoP, *sortInfoP;
   DmOpenType *dbRef;
   FileHand f;
@@ -4516,11 +4530,70 @@ Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
                 i += get1(&dummy8, database, i);
                 uniqueIDs[j] |= ((UInt32)dummy8);
               }
+
+              // Each record keeps its unique ID if it is nonzero and not used
+              // by an earlier record of the image; the others get new IDs,
+              // above every ID of the image. Every record keeps its
+              // attributes (category included): record files are named by
+              // category and ID, so two records must never share an ID.
+              keepID = MemPtrNew(numRecs * sizeof(Boolean));
+              ids = MemPtrNew(numRecs * sizeof(image_id_t));
+              if (keepID == NULL || ids == NULL) {
+                debug(DEBUG_ERROR, "STOR", "no memory for the record IDs");
+                if (keepID) MemPtrFree(keepID);
+                if (ids) MemPtrFree(ids);
+                MemPtrFree(resTypes);
+                MemPtrFree(resIDs);
+                MemPtrFree(uniqueIDs);
+                MemPtrFree(attrs);
+                MemPtrFree(offsets);
+                DmCloseDatabase(dbRef);
+                DmDeleteDatabase(0, dbID);
+                return memErrNotEnoughSpace;
+              }
+              nextID = db->uniqueIDSeed;
+              for (j = 0; j < numRecs; j++) {
+                ids[j].uniqueID = uniqueIDs[j];
+                ids[j].index = j;
+                keepID[j] = false;
+                if (uniqueIDs[j] >= nextID) nextID = uniqueIDs[j] + 1;
+              }
+              sys_qsort(ids, numRecs, sizeof(image_id_t), image_id_compare);
+              for (j = 0; j < numRecs; j++) {
+                if (ids[j].uniqueID != 0 && (j == 0 || ids[j].uniqueID != ids[j-1].uniqueID)) {
+                  keepID[ids[j].index] = true;
+                }
+              }
+              // record unique IDs have 24 bits: new ones must fit
+              for (j = 0, dummy32 = 0; j < numRecs; j++) {
+                if (!keepID[j]) dummy32++;
+              }
+              if (nextID > 0xFFFFFF || dummy32 > 0x1000000 - nextID) {
+                debug(DEBUG_ERROR, "STOR", "no unique IDs left for %u records", dummy32);
+                MemPtrFree(keepID);
+                MemPtrFree(ids);
+                MemPtrFree(resTypes);
+                MemPtrFree(resIDs);
+                MemPtrFree(uniqueIDs);
+                MemPtrFree(attrs);
+                MemPtrFree(offsets);
+                DmCloseDatabase(dbRef);
+                DmDeleteDatabase(0, dbID);
+                return dmErrInvalidParam;
+              }
+              for (j = 0; j < numRecs; j++) {
+                if (!keepID[j]) uniqueIDs[j] = nextID++;
+              }
+              if (nextID > db->uniqueIDSeed) db->uniqueIDSeed = nextID;
+              MemPtrFree(keepID);
+              MemPtrFree(ids);
+
               i = firstOffset = offsets[0];
               for (j = 0; j < numRecs; j++) {
                 size = (j < numRecs-1) ? offsets[j+1] - offsets[j] : bufferSize - offsets[j];
                 index = dmMaxRecordIndex;
-                DmNewRecordEx(dbRef, &index, size, &database[offsets[j]], uniqueIDs[j], attrs[j], uniqueIDs[j] != 0, false);
+                DmNewRecordEx(dbRef, &index, size, &database[offsets[j]], uniqueIDs[j], attrs[j], true, false);
+                debug(DEBUG_INFO, "STOR", "DmCreateDatabaseFromImage rec %d attr 0x%02X uniqueID %d size %u index %d", j, attrs[j], uniqueIDs[j], size, index);
               }
               if (StoWriteIndex(sto, db) == 0) {
                 err = errNone;
