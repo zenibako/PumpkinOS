@@ -1173,7 +1173,19 @@ Err SndDoCmd(void * /*SndChanPtr*/ channelP, SndCommandPtr cmdP, Boolean noWait)
           break;
       }
     } else {
-      err = errNone;
+      // sound is off: a valid command does nothing and succeeds, an
+      // invalid one is still reported to the app
+      switch (cmdP->cmd) {
+        case sndCmdFreqDurationAmp:
+        case sndCmdFrqOn:
+        case sndCmdNoteOn:
+        case sndCmdQuiet:
+          err = errNone;
+          break;
+        default:
+          debug(DEBUG_ERROR, "Sound", "SndDoCmd invalid cmd %d", cmdP->cmd);
+          break;
+      }
     }
   } else {
     debug(DEBUG_ERROR, "Sound", "SndDoCmd invalid parameters (channelP=%p cmdP=%p)", channelP, cmdP);
