@@ -4538,6 +4538,19 @@ Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
               // category and ID, so two records must never share an ID.
               keepID = MemPtrNew(numRecs * sizeof(Boolean));
               ids = MemPtrNew(numRecs * sizeof(image_id_t));
+              if (keepID == NULL || ids == NULL) {
+                debug(DEBUG_ERROR, "STOR", "no memory for the record IDs");
+                if (keepID) MemPtrFree(keepID);
+                if (ids) MemPtrFree(ids);
+                MemPtrFree(resTypes);
+                MemPtrFree(resIDs);
+                MemPtrFree(uniqueIDs);
+                MemPtrFree(attrs);
+                MemPtrFree(offsets);
+                DmCloseDatabase(dbRef);
+                DmDeleteDatabase(0, dbID);
+                return memErrNotEnoughSpace;
+              }
               nextID = db->uniqueIDSeed;
               for (j = 0; j < numRecs; j++) {
                 ids[j].uniqueID = uniqueIDs[j];
@@ -4550,6 +4563,23 @@ Err DmCreateDatabaseFromImageEx(MemPtr bufferP, UInt32 bufferSize) {
                 if (ids[j].uniqueID != 0 && (j == 0 || ids[j].uniqueID != ids[j-1].uniqueID)) {
                   keepID[ids[j].index] = true;
                 }
+              }
+              // record unique IDs have 24 bits: new ones must fit
+              for (j = 0, dummy32 = 0; j < numRecs; j++) {
+                if (!keepID[j]) dummy32++;
+              }
+              if (nextID > 0xFFFFFF || dummy32 > 0x1000000 - nextID) {
+                debug(DEBUG_ERROR, "STOR", "no unique IDs left for %u records", dummy32);
+                MemPtrFree(keepID);
+                MemPtrFree(ids);
+                MemPtrFree(resTypes);
+                MemPtrFree(resIDs);
+                MemPtrFree(uniqueIDs);
+                MemPtrFree(attrs);
+                MemPtrFree(offsets);
+                DmCloseDatabase(dbRef);
+                DmDeleteDatabase(0, dbID);
+                return dmErrInvalidParam;
               }
               for (j = 0; j < numRecs; j++) {
                 if (!keepID[j]) uniqueIDs[j] = nextID++;
