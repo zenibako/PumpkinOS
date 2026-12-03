@@ -62,12 +62,15 @@ void palmos_FrmSysTrap(uint32_t sp, uint16_t idx, uint32_t trap) {
     case sysTrapFrmValidatePtr: {
       // Boolean FrmValidatePtr(const FormType *formP)
       uint32_t formP = ARG32;
-      FormType *form = (FormType *)emupalmos_trap_in(formP, trap, 0);
-      uint8_t *ram = pumpkin_heap_base();
       uint32_t heapSize = pumpkin_heap_size();
-      // the whole form must be in the heap before its magic is read: a
-      // pointer near the end of the heap would make that read go past it
-      Boolean res = form && (uint8_t *)form >= ram && (uint8_t *)form + sizeof(FormType) <= ram + heapSize && FrmValidatePtr(form);
+      // a validity check: a pointer outside the heap, or a form that would
+      // not fit in it, is not valid (emupalmos_trap_in would halt the app,
+      // and reading the magic of a form near the end would go past it)
+      Boolean res = false;
+      if (formP >= RAM_BASE && formP - RAM_BASE <= heapSize && heapSize - (formP - RAM_BASE) >= sizeof(FormType)) {
+        FormType *form = (FormType *)emupalmos_trap_in(formP, trap, 0);
+        res = FrmValidatePtr(form);
+      }
       debug(DEBUG_TRACE, "EmuPalmOS", "FrmValidatePtr(0x%08X): %d", formP, res);
       m68k_set_reg(M68K_REG_D0, res);
     }
