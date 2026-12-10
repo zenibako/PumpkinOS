@@ -422,6 +422,7 @@ int EvtPumpEvents(Int32 timeoutUs) {
   }
 
   for (ev = 0; !thread_must_end() && !pumpkin_must_finish();) {
+    pumpkin_yield();
     InsPtCheckBlink();
     n = sizeof(buf);
     ev = pumpkin_event(&key, &mods, &b, buf, &n, wait);
