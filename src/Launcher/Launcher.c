@@ -2145,7 +2145,7 @@ static void LauncherAboutForm(UInt16 formId) {
 }
 
 static void DrawBattery(Boolean draw) {
-#if defined(ANDROID)
+#if defined(BATTERY)
   // A small battery in the middle of the title bar, black on white for E Ink:
   // outlined body and terminal, filled in proportion to the charge, and the
   // percentage next to it.
@@ -3487,7 +3487,7 @@ static void removeWidgets(launcher_data_t *data) {
   }
 }
 
-#if defined(EMSCRIPTEN) || defined(KERNEL)
+#if defined(BUILTIN_LAUNCHER)
 UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
 #else
 UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
@@ -3523,9 +3523,7 @@ UInt32 PilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags)
     case 4:
       debug(DEBUG_INFO, PUMPKINOS, "Host OS is Android");
       break;
-    case 5:
-      debug(DEBUG_INFO, PUMPKINOS, "Host OS is Emscripten");
-      break;
+    // 5 used to be Emscripten
     case 6:
       debug(DEBUG_INFO, PUMPKINOS, "Host OS is Kernel");
       break;

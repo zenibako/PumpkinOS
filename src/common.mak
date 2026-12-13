@@ -148,6 +148,8 @@ else ifeq ($(OSNAME),Android)
 ifeq ($(NDK),)
 $(error You must define the NDK environment variable)
 endif
+# the launcher draws a battery in its title bar
+BATTERY=1
 SYS_OS=4
 ifeq ($(BITS),32)
 ARM_ARCH=--target=armv7-none-linux-androideabi26 -march=armv7-a -mthumb
@@ -164,17 +166,6 @@ CC=$(NDK)/bin/clang
 AR=$(NDK)/bin/llvm-ar
 NM=$(NDK)/bin/llvm-nm -j -u
 SHARED=-shared $(OSLDEFS) -Wl,-soname,$(notdir $@) $(EXTLIBS)
-
-else ifeq ($(OSNAME),Emscripten)
-EMSC=$(SRC)/emscripten
-BIN=$(EMSC)
-VFS=$(EMSC)/vfs
-SYS_OS=5
-SOEXT=.wasm
-LUAPLAT=linux
-OS=Emscripten
-OSDEFS=$(MBITS) -DEMSCRIPTEN -DSOEXT=\"$(SOEXT)\" -pthread
-CSTD=-std=gnu99
 
 else ifeq ($(OSNAME),Kernel)
 SYS_OS=6
@@ -204,9 +195,6 @@ ifeq ($(SHARED),)
 SHARED=-shared
 endif
 
-EM_CC=emcc
-EM_AR=emar
-
 ifeq ($(TYPE),release)
 OPTIMIZATION=-O2
 HEAP_DEBUG=-DHEAP_DEBUG
@@ -233,8 +221,25 @@ ifneq ($(APPID),)
 FAPPID=-DAPPID=\'$(APPID)\'
 endif
 
+OPTFLAGS=
+ifneq ($(BATTERY),)
+OPTFLAGS+=-DBATTERY
+endif
+ifneq ($(NODLIB),)
+OPTFLAGS+=-DNODLIB
+endif
+ifneq ($(BUILTIN_LAUNCHER),)
+OPTFLAGS+=-DBUILTIN_LAUNCHER
+endif
+ifneq ($(BUILTIN_PREFS),)
+OPTFLAGS+=-DBUILTIN_PREFS
+endif
+ifneq ($(BUILTIN_COMMAND),)
+OPTFLAGS+=-DBUILTIN_COMMAND
+endif
+
 SYSDEFS=-DSYS_CPU=$(SYS_CPU) -DSYS_SIZE=$(SYS_SIZE) -DSYS_OS=$(SYS_OS) -DSYS_ENDIAN=$(SYS_ENDIAN)
-CPPFLAGS=-Wall -Wno-unknown-pragmas -fsigned-char -Wno-multichar $(WARN_FLAGS) $(OPTIMIZATION) -fPIC -fno-stack-protector -I$(LIBPIT) -DSYSTEM_NAME=\"$(SYSNAME)\" -DSYSTEM_VERSION=\"$(VERSION)\" -DSYSTEM_OS=\"$(OS)\" -DAPPNAME="\"$(APPNAME)\"" $(FAPPID) $(CUSTOMFLAGS) $(SYSDEFS) $(OSDEFS) $(MUTE_DEBUG) $(MUTE_MONITOR) $(BUILD_DEBUG) -DLOGTRAP_SYS
+CPPFLAGS=-Wall -Wno-unknown-pragmas -fsigned-char -Wno-multichar $(WARN_FLAGS) $(OPTIMIZATION) -fPIC -fno-stack-protector -I$(LIBPIT) -DSYSTEM_NAME=\"$(SYSNAME)\" -DSYSTEM_VERSION=\"$(VERSION)\" -DSYSTEM_OS=\"$(OS)\" -DAPPNAME="\"$(APPNAME)\"" $(FAPPID) $(CUSTOMFLAGS) $(SYSDEFS) $(OSDEFS) $(MUTE_DEBUG) $(MUTE_MONITOR) $(BUILD_DEBUG) -DLOGTRAP_SYS $(OPTFLAGS)
 CFLAGS=$(CPPFLAGS) -ffreestanding $(CSTD)
 HOSTCFLAGS=-Wall
 FFLAGS=-fPIC $(OPTIMIZATION)
@@ -255,10 +260,6 @@ else
 	@echo Compiling $<
 	@$(CC) $(CFLAGS) -c -o $@ $<
 endif
-
-%.wasm : %.c
-	@echo Compiling $<
-	@$(EM_CC) $(CFLAGS) -c -o $@ $<
 
 %.fo: %.f90
 	@echo Compiling $<

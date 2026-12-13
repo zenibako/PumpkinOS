@@ -7,6 +7,8 @@
 #include <INetMgr.h>
 #include <IrLib.h>
 #include <BtLib.h>
+#include <palmOneCameraCommon.h>
+#include <palmOnePhotoCommon.h>
 
 #include "sys.h"
 #include "thread.h"
@@ -155,6 +157,8 @@ static Boolean SysLaunchHardButtonApp(WChar chr) {
 Boolean SysHandleEvent(EventPtr eventP) {
   EventType appStop;
   Boolean handled = false;
+
+  pumpkin_yield();
 
   switch (eventP->eType) {
     case keyDownEvent:
@@ -349,6 +353,10 @@ Err SysLibLoad(UInt32 libType, UInt32 libCreator, UInt16 *refNumP) {
     *refNumP = IrLibRefNum;
   } else if (libType == sysFileTLibrary && libCreator == sysFileCBtLib) {
     *refNumP = BtLibRefNum;
+  } else if (libType == kCamLibType && libCreator == kCamLibCreator) {
+    *refNumP = CamLibRefNum;
+  } else if (libType == PalmPhotoLibTypeID && libCreator == PalmPhotoLibCreatorID) {
+    *refNumP = PhotoLibRefNum;
   } else {
     *refNumP = 0;
   }
@@ -378,6 +386,10 @@ Err SysLibFind(const Char *nameP, UInt16 *refNumP) {
     *refNumP = IrLibRefNum;
   } else if (nameP && !StrCompare(nameP, btLibName)) {
     *refNumP = BtLibRefNum;
+  } else if (nameP && !StrCompare(nameP, kCamLibName)) {
+    *refNumP = CamLibRefNum;
+  } else if (nameP && !StrCompare(nameP, PalmPhotoLibName)) {
+    *refNumP = PhotoLibRefNum;
   } else {
     *refNumP = 0;
   }
@@ -455,7 +467,7 @@ Err SysTaskDelayMs(Int32 delay) {
       for (d = 0; d <= usec; d += 100) {
         t = sys_get_clock();
         if ((uint32_t)(t - t0) >= usec) break;
-        thread_yield(0);
+        pumpkin_yield();
         if (thread_must_end()) break;
         sys_usleep(usec < 100 ? usec : 100);
       }

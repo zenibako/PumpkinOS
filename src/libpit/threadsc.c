@@ -113,7 +113,7 @@ static void schedule(void) {
   current = next->id;
   if (next->status == TASK_CREATED) {
     register void *top = next->stack_top;
-    asm volatile (
+    __asm__ __volatile__ (
       "mov %[rs], %%rsp \n"
       : [rs] "+r" (top)
     );
@@ -139,12 +139,15 @@ static void schedule(void) {
 void thread_yield(int waiting) {
   thread_arg_t *targ = &tasks[current];
 
-  if (waiting) {
-    targ->status = TASK_WAITING;
-  }
+  if (num_threads > 1) {
+    if (waiting) {
+      targ->status = TASK_WAITING;
+    }
 
-  if (setjmp(targ->jbuf) == 0) {
-    longjmp(jbuf, SCHEDULE);
+    debug(DEBUG_TRACE, "THREAD", "yield waiting=%d", waiting);
+    if (setjmp(targ->jbuf) == 0) {
+      longjmp(jbuf, SCHEDULE);
+    }
   }
 }
 
