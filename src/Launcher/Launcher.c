@@ -2932,7 +2932,9 @@ static Boolean WidgetDialogEventHandler(EventType *event) {
 static void FreeTitle(FormType *frm) {
   char *title;
         
-  if ((title = (char *)FrmGetTitle(frm)) != NULL) {
+  // titles set here point at data->title or the form's own buffer, which are
+  // not memory chunks; free only a title that really is one
+  if ((title = (char *)FrmGetTitle(frm)) != NULL && MemPtrRecoverHandle(title) != NULL) {
     MemPtrFree(title);
     FrmSetTitle(frm, NULL);
   }

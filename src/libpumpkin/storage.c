@@ -3103,6 +3103,7 @@ UInt16 DmFindSortPosition(DmOpenRef dbP, void *newRecord, SortRecordInfoPtr newR
           } else {
             pos = 0;
           }
+          err = errNone;
         }
       }
       mutex_unlock(sto->mutex);
