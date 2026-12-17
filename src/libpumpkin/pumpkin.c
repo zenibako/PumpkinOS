@@ -1799,6 +1799,7 @@ static int pumpkin_pilotmain(char *name, PilotMainF pilotMain, uint16_t code, la
   LocalID oldDbID, dbID;
   DmOpenRef dbRef;
   Boolean callNormal;
+  UInt32 err;
   UInt32 oldCreator, creator, regSize;
 
   if ((dbID = DmFindDatabase(0, name)) != 0) {
@@ -1840,8 +1841,14 @@ static int pumpkin_pilotmain(char *name, PilotMainF pilotMain, uint16_t code, la
               debug(DEBUG_INFO, PUMPKINOS, "calling sysAppLaunchCmdSystemReset for \"%s\"", name);
               reset.hardReset = false;
               reset.createDefaultDB = true;
-              if (pilotMain(sysAppLaunchCmdSystemReset, &reset, 0) != 0) {
+              if ((err = pilotMain(sysAppLaunchCmdSystemReset, &reset, 0)) != 0) {
                 callNormal = false;
+                if (err == memErrNotEnoughSpace) {
+                  // The app could not even start (no memory for its globals), so it was never
+                  // initialized: keep the first run pending for the next launch.
+                  regRunFlags.flags |= regRunFlagFirstRun;
+                  pumpkin_reg_set(creator, regRunFlagsID, &regRunFlags, sizeof(RegRunFlagsType));
+                }
               }
             }
           }

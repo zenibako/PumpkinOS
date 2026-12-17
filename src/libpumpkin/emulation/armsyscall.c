@@ -1011,7 +1011,8 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           // Err SysGetEntryAddresses(UInt32 refNum, UInt32 entryNumStart, UInt32 entryNumEnd, void **addressesP)
           r = sysErrParamErr;
           // Each entry is a 32-bit address: the whole list has to fit in the guest heap.
-          if (r2 >= r1 && r2 - r1 < 0x40000000 && arm_range_ok(r3, (r2 - r1 + 1) * 4)) {
+          // The count is capped first so the byte length can't wrap to a small number.
+          if (r2 >= r1 && r2 - r1 < 0x3FFFFFFF && arm_range_ok(r3, (r2 - r1 + 1) * 4)) {
             if (r0 == 9) {
               for (uint32_t i = 0; i < r2 - r1 + 1; i++) {
                 WRITE32(r3 + i*4, 0x00000000);

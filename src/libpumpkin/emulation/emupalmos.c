@@ -2886,7 +2886,8 @@ uint32_t emupalmos_main(uint16_t launchCode, void *param, uint16_t flags) {
         emupalmos_destroy(state);
         MemHandleUnlock(hAmdc0);
         DmReleaseResource(hAmdc0);
-        return 0;
+        // Nonzero: the app never ran, so callers must not count this launch as delivered.
+        return memErrNotEnoughSpace;
       }
       MemSet(data, dataSize + aboveSize, 0);
       dataStart = data - ram;

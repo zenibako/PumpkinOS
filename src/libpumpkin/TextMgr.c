@@ -340,7 +340,7 @@ Err TxtConvertEncoding(Boolean newConversion, TxtConvertStateType *ioStateP, con
   // No real conversion yet: the bytes are copied as they are. That is exact when both
   // encodings are the same; otherwise the caller is told it got a plain copy.
   if (ioSrcBytes == NULL || ioDstBytes == NULL) return sysErrParamErr;
-  err = (srcEncoding == dstEncoding) ? errNone : txtErrUnknownEncodingFallbackCopy;
+  err = (srcEncoding == (dstEncoding & ~charEncodingDstBestFitFlag)) ? errNone : txtErrUnknownEncodingFallbackCopy;
   if (err != errNone) debug(DEBUG_ERROR, PALMOS_MODULE, "TxtConvertEncoding from %d to %d not implemented, copying", srcEncoding, dstEncoding);
 
   n = *ioSrcBytes;
