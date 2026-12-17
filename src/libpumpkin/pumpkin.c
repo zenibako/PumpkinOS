@@ -157,6 +157,7 @@ typedef struct {
   uint32_t taskId;
   void *exception;
   uint8_t *trapsBase;
+  uint64_t lastYield;
   uint64_t evtTimeoutLast;
   uint32_t evtTimeoutCount;
   Boolean evtTimeoutWarning;
@@ -563,6 +564,14 @@ void pumpkin_load_plugins(void) {
       DmCloseDatabase(dbRef);
     }
   }
+
+#ifdef NODLIB
+  extern pluginMainF UnicornPluginInit(UInt32 *type, UInt32 *id);
+  pluginInit = UnicornPluginInit;
+  if ((pluginMain = pluginInit(&type, &id)) != NULL) {
+    pumpkin_register_plugin(type, id, pluginMain);
+  }
+#endif
 }
 
 /*
@@ -2556,7 +2565,7 @@ int pumpkin_launcher(char *name, int width, int height) {
     } else {
       wman_add(pumpkin_module.wm, 0, texture, 0, 0, width, height);
       MemSet(&request, sizeof(launch_request_t), 0);
-#if defined(KERNEL)
+#if defined(BUILTIN_LAUNCHER)
       extern UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags);
       request.pilot_main = LauncherPilotMain;
 #endif
@@ -2602,6 +2611,24 @@ static int pumpkin_launch_action(void *arg) {
       debug(DEBUG_ERROR, PUMPKINOS, "ErrSetJump not zero");
       pumpkin_app_crashed();
     } else {
+#if defined(BUILTIN_LAUNCHER)
+      if (data->creator == 'lnch') {
+        extern UInt32 LauncherPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags);
+        data->request.pilot_main = LauncherPilotMain;
+      }
+#endif
+#if defined(BUILTIN_PREFS)
+      if (data->creator == 'Pref') {
+        extern UInt32 PreferencesPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags);
+        data->request.pilot_main = PreferencesPilotMain;
+      }
+#endif
+#if defined(BUILTIN_COMMAND)
+      if (data->creator == 'CmdP') {
+        extern UInt32 CommandPilotMain(UInt16 cmd, MemPtr cmdPBP, UInt16 launchFlags);
+        data->request.pilot_main = CommandPilotMain;
+      }
+#endif
       pumpkin_launch_sub(&data->request, data->request.opendb);
       cont = SysUIAppSwitchCont(&launch);
     }
@@ -4094,6 +4121,19 @@ static uint32_t pumpkin_get_keymask(void) {
   }
 
   return keyMask;
+}
+
+void pumpkin_yield(void) {
+  pumpkin_task_t *task = (pumpkin_task_t *)thread_get(task_key);
+  uint64_t now;
+
+  if (task) {
+    now = sys_get_clock();
+    if ((now - task->lastYield) >= 3000) {
+      task->lastYield = now;
+      thread_yield(0);
+    }
+  }
 }
 
 void pumpkin_status(int *x, int *y, uint32_t *keyMask, uint32_t *modMask, uint32_t *buttonMask, uint64_t *extKeyMask) {
