@@ -5829,7 +5829,18 @@ static Boolean DayViewSaveDescription (void * table, Int16 row, Int16 column)
 	MemHandleUnlock (ApptsH);
 
 	// The row being left can still be marked as an empty slot; that is not an error.
-	if (recordNum == emptySlot) return false;
+	// The field being edited may still belong to the current record, though: keep its
+	// dirty state, so clearing that record leaves a deletion for the next sync.
+	if (recordNum == emptySlot)
+		{
+		fld = TblGetCurrentField (table);
+		if (fld && FldDirty (fld) && CurrentRecord != noRecordSelected)
+			{
+			DirtyRecord (ApptDB, CurrentRecord);
+			RecordDirty = true;
+			}
+		return false;
+		}
 
 
 	// If the description has been modified mark the record dirty,  any 

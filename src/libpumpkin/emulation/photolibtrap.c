@@ -66,9 +66,16 @@ void palmos_photolibtrap(uint16_t trap) {
       uint32_t libVersionP = ARG32;
       UInt32 libVersion;
       err = PalmPhotoLibGetVersion(refNum, sdkVersion, &libVersion);
-      if (err == errNone && libVersionP) m68k_write_memory_16(libVersionP, libVersion);
+      if (err == errNone && libVersionP) m68k_write_memory_32(libVersionP, libVersion);
       debug(DEBUG_TRACE, "EmuPalmOS", "PalmPhotoLibGetVersion(refNum=%u, sdkVersion=%u, libVersionP=0x%08X): %d", refNum, sdkVersion, libVersionP, err);
       m68k_set_reg(M68K_REG_D0, err);
+      }
+      break;
+    case sysLibTrapBase + 44: {
+      // Boolean PalmPhotoIsCameraAvailableV3(UInt16 refNum): there is no camera
+      uint16_t refNum = ARG16;
+      debug(DEBUG_TRACE, "EmuPalmOS", "PalmPhotoIsCameraAvailableV3(refNum=%u): false", refNum);
+      m68k_set_reg(M68K_REG_D0, false);
       }
       break;
     default:
