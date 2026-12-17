@@ -2739,7 +2739,19 @@ static uint32_t decode_datachain(emu_state_t *state, uint8_t *p8, uint32_t i, ui
   return i;
 }
 
-static uint32_t decode_xrefs(emu_state_t *state, uint8_t *ram, uint32_t i, uint8_t *data0, uint32_t dataStart, uint32_t dataSize, uint32_t codeStart) {
+// The word a relocation fixes is in the app's own byte order: big-endian for 68K
+// apps, little-endian for native ARM ones. The xref list itself is always big-endian.
+static void get_target(int32_t *value, uint8_t *ram, uint32_t addr, int little) {
+  if (little) get4l((uint32_t *)value, ram, addr);
+  else get4b((uint32_t *)value, ram, addr);
+}
+
+static void put_target(uint32_t value, uint8_t *ram, uint32_t addr, int little) {
+  if (little) put4l(value, ram, addr);
+  else put4b(value, ram, addr);
+}
+
+static uint32_t decode_xrefs(emu_state_t *state, uint8_t *ram, uint32_t i, uint8_t *data0, uint32_t dataStart, uint32_t dataSize, uint32_t codeStart, int little) {
   uint32_t m, count, xr;
   uint32_t segment, relocbase;
   int32_t offset, value;
@@ -2766,7 +2778,7 @@ static uint32_t decode_xrefs(emu_state_t *state, uint8_t *ram, uint32_t i, uint8
         d = b;
         d <<= 1;
         offset += d;
-        get4b((uint32_t *)&value, ram, segment + offset);
+        get_target(&value, ram, segment + offset, little);
         debug(DEBUG_TRACE, "EmuPalmOS", " 8-bits data xref %2d at 0x%04X: %5d 0x%08X 0x%08X", xr, i-1, d, segment + offset, value);
       } else {
         if (b & 0x40) {
@@ -2777,7 +2789,7 @@ static uint32_t decode_xrefs(emu_state_t *state, uint8_t *ram, uint32_t i, uint8
           w <<= 2;
           w >>= 1;
           offset += w;
-          get4b((uint32_t *)&value, ram, segment + offset);
+          get_target(&value, ram, segment + offset, little);
           debug(DEBUG_TRACE, "EmuPalmOS", "16-bits data xref %2d at 0x%04X: %5d 0x%08X 0x%08X", xr, i-2, w, segment + offset, value);
         } else {
           // absolute 31 bits offset
@@ -2791,11 +2803,11 @@ static uint32_t decode_xrefs(emu_state_t *state, uint8_t *ram, uint32_t i, uint8
           l <<= 2;
           l >>= 1;
           offset = l;
-          get4b((uint32_t *)&value, ram, segment + offset);
+          get_target(&value, ram, segment + offset, little);
           debug(DEBUG_TRACE, "EmuPalmOS", "31-bits data xref %2d at 0x%04X: %5d 0x%08X 0x%08X", xr, i-4, l, segment + offset, value);
         }
       }
-      if (m < 2) put4b(value + relocbase, ram, segment + offset);
+      if (m < 2) put_target(value + relocbase, ram, segment + offset, little);
     }
   }
 
@@ -2860,7 +2872,23 @@ uint32_t emupalmos_main(uint16_t launchCode, void *param, uint16_t flags) {
       get4b(&jumpTableOffset, amdi0, 12);
       hData = MemHandleNew(dataSize + aboveSize);
       debug(DEBUG_INFO, "EmuPalmOS", "dataSize %d aboveSize %d jumpTable %d %d", dataSize, aboveSize, jumpTableSize, jumpTableOffset);
-      data = MemHandleLock(hData);
+      data = hData ? MemHandleLock(hData) : NULL;
+      if (data == NULL) {
+        // No room for the app's globals: undo what this launch set up and fail it.
+        debug(DEBUG_ERROR, "EmuPalmOS", "could not allocate %d bytes of ARM globals", dataSize + aboveSize);
+        if (hData) MemHandleFree(hData);
+        MemHandleUnlock(hAmdi0);
+        DmReleaseResource(hAmdi0);
+        MemHandleUnlock(hSysAppInfo);
+        MemHandleFree(hSysAppInfo);
+        pumpkin_set_local_storage(emu_key, oldState);
+        palmos_systrap_finish(state);
+        emupalmos_destroy(state);
+        MemHandleUnlock(hAmdc0);
+        DmReleaseResource(hAmdc0);
+        // Nonzero: the app never ran, so callers must not count this launch as delivered.
+        return memErrNotEnoughSpace;
+      }
       MemSet(data, dataSize + aboveSize, 0);
       dataStart = data - ram;
       MemHandleUnlock(hAmdi0);
@@ -2902,7 +2930,7 @@ uint32_t emupalmos_main(uint16_t launchCode, void *param, uint16_t flags) {
       data0_xrefs = i;
       if (data0_xrefs < data0Size - 12) {
         debug(DEBUG_INFO, "EmuPalmOS", "data xrefs at 0x%04X", data0_xrefs);
-        i = decode_xrefs(state, ram, i, amdd0, dataStart, dataSize, codeStart);
+        i = decode_xrefs(state, ram, i, amdd0, dataStart, dataSize, codeStart, 1);
       } else {
         debug(DEBUG_INFO, "EmuPalmOS", "no data xrefs");
       }
@@ -2937,6 +2965,12 @@ uint32_t emupalmos_main(uint16_t launchCode, void *param, uint16_t flags) {
     state->istate->armp->armSetReg(state->arm, 13, stackAddr + stackSize); // SP
 
     arm_native_call_sub(codeStart, dataStart + dataSize, 0, 0, 0, 0);
+
+    // The globals belong to this launch only, as on the 68K path.
+    if (hData) {
+      MemHandleUnlock(hData);
+      MemHandleFree(hData);
+    }
 
     MemHandleUnlock(hSysAppInfo);
     MemHandleFree(hSysAppInfo);
@@ -3072,7 +3106,7 @@ uint32_t emupalmos_main(uint16_t launchCode, void *param, uint16_t flags) {
         data0_xrefs = i;
         if (data0_xrefs < data0Size - 12) {
           debug(DEBUG_INFO, "EmuPalmOS", "data xrefs at 0x%04X", data0_xrefs);
-          i = decode_xrefs(state, ram, i, data0, dataStart, dataSize, codeStart);
+          i = decode_xrefs(state, ram, i, data0, dataStart, dataSize, codeStart, 0);
         } else {
           debug(DEBUG_INFO, "EmuPalmOS", "no data xrefs");
         }

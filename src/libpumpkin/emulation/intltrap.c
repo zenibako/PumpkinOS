@@ -202,6 +202,10 @@ void palmos_intltrap(uint32_t sp, uint16_t idx, uint32_t sel) {
       UInt16 ioDstBytes = 0;
       if (ioDstBytesP) ioDstBytes = m68k_read_memory_16(ioDstBytesP);
       char *substitutionStr = emupalmos_trap_sel_in(substitutionStrP, sysTrapIntlDispatch, sel, 8);
+      // The checks above cover only where each buffer starts: keep both spans inside the guest heap.
+      uint32_t ramEnd = RAM_BASE + pumpkin_heap_size();
+      if (srcText && ioSrcBytes > ramEnd - srcTextP) ioSrcBytes = ramEnd - srcTextP;
+      if (dstText && ioDstBytes > ramEnd - dstTextP) ioDstBytes = ramEnd - dstTextP;
       Err err = TxtConvertEncoding(newConversion, ioState, srcText, &ioSrcBytes, srcEncoding, dstText, &ioDstBytes, dstEncoding, substitutionStr, substitutionLen);
       if (ioSrcBytesP) m68k_write_memory_16(ioSrcBytesP, ioSrcBytes);
       if (ioDstBytesP) m68k_write_memory_16(ioDstBytesP, ioDstBytes);

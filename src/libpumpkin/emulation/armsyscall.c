@@ -25,6 +25,22 @@
 #undef ARG16
 #undef ARG32
 
+// Whether [addr, addr+len) is a word-aligned range inside the guest heap, so a
+// write there cannot reach host memory past it. Zero is never valid.
+static int arm_range_ok(uint32_t addr, uint32_t len) {
+  uint32_t size = pumpkin_heap_size();
+  return addr != 0 && (addr & 3) == 0 && addr <= size && len <= size - addr;
+}
+
+// Whether a database of this type and creator is installed: the modules
+// SysFindModule and SysLoadModule may answer for.
+static int arm_module_exists(uint32_t type, uint32_t creator) {
+  DmSearchStateType search;
+  UInt16 cardNo;
+  LocalID dbID;
+  return DmGetNextDatabaseByTypeCreator(true, &search, type, creator, true, &cardNo, &dbID) == errNone;
+}
+
 #define ARG16() getarg16(ram, &v_arg, r2, r3, sp)
 #define ARG32() getarg32(ram, &v_arg, r2, r3, sp)
 
@@ -613,7 +629,7 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           // UInt32 DMemHeapSize(UInt16 heapID)
           r = MemHeapSize(r0);
           debug(DEBUG_TRACE, "ARM", "arm syscall MemHeapSize(%u): %u", r0, r);
-          r0 = 0;
+          r0 = r;
           }
           break;
         case 0x558: {
@@ -969,9 +985,16 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           pumpkin_id2s(r0, st);
           pumpkin_id2s(r1, st2);
           uint32_t addr = READ32(sp);
-          WRITE32(addr, 9); // XXX simulating a module with ID 9 for testing
-          r = errNone;
-          debug(DEBUG_TRACE, "ARM", "arm syscall SysFindModule(type='%s', creator='%s', id=%u, flags=0x%08X, refNumP=0x%08X [%u]): %d", st, st2, r2, r3, addr, READ32(addr), r);
+          if (!arm_range_ok(addr, 4)) {
+            r = sysErrParamErr;
+          } else if (!arm_module_exists(r0, r1)) {
+            debug(DEBUG_ERROR, "ARM", "module type '%s' creator '%s' not found", st, st2);
+            r = dmErrCantFind;
+          } else {
+            WRITE32(addr, 9); // XXX simulating a module with ID 9 for testing
+            r = errNone;
+          }
+          debug(DEBUG_TRACE, "ARM", "arm syscall SysFindModule(type='%s', creator='%s', id=%u, flags=0x%08X, refNumP=0x%08X [%u]): %d", st, st2, r2, r3, addr, r == errNone ? READ32(addr) : 0, r);
           r0 = r;
           }
           break;
@@ -987,7 +1010,9 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
         case 0x838: {
           // Err SysGetEntryAddresses(UInt32 refNum, UInt32 entryNumStart, UInt32 entryNumEnd, void **addressesP)
           r = sysErrParamErr;
-          if (r3 && r2 >= r1) {
+          // Each entry is a 32-bit address: the whole list has to fit in the guest heap.
+          // The count is capped first so the byte length can't wrap to a small number.
+          if (r2 >= r1 && r2 - r1 < 0x3FFFFFFF && arm_range_ok(r3, (r2 - r1 + 1) * 4)) {
             if (r0 == 9) {
               for (uint32_t i = 0; i < r2 - r1 + 1; i++) {
                 WRITE32(r3 + i*4, 0x00000000);
@@ -1049,9 +1074,16 @@ uint32_t emupalmos_arm_syscall(uint32_t group, uint32_t function, uint32_t r0, u
           pumpkin_id2s(r0, st);
           pumpkin_id2s(r1, st2);
           uint32_t addr = READ32(sp);
-          WRITE32(addr, 9); // XXX simulating a module with ID 9 for testing
-          r = errNone;
-          debug(DEBUG_TRACE, "ARM", "arm syscall SysLoadModule(type='%s', creator='%s', id=%u, flags=0x%08X, refNumP=0x%08X [%u]): %d", st, st2, r2, r3, addr, READ32(addr), r);
+          if (!arm_range_ok(addr, 4)) {
+            r = sysErrParamErr;
+          } else if (!arm_module_exists(r0, r1)) {
+            debug(DEBUG_ERROR, "ARM", "module type '%s' creator '%s' not found", st, st2);
+            r = dmErrCantFind;
+          } else {
+            WRITE32(addr, 9); // XXX simulating a module with ID 9 for testing
+            r = errNone;
+          }
+          debug(DEBUG_TRACE, "ARM", "arm syscall SysLoadModule(type='%s', creator='%s', id=%u, flags=0x%08X, refNumP=0x%08X [%u]): %d", st, st2, r2, r3, addr, r == errNone ? READ32(addr) : 0, r);
           r0 = r;
           }
           break;

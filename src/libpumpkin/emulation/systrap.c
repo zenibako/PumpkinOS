@@ -28,6 +28,16 @@
 
 #include "sc_prot.h"
 
+// Whether palmos_libtrap below can dispatch calls for this library.
+static int palmos_libtrap_mapped(uint16_t refNum) {
+  switch (refNum) {
+    case NetLibRefNum: case GPDLibRefNum: case SonyHRLibRefNum: case INetLibRefNum:
+    case IrLibRefNum: case BtLibRefNum: case CamLibRefNum: case PhotoLibRefNum:
+      return 1;
+  }
+  return 0;
+}
+
 static void palmos_libtrap(uint16_t refNum, uint16_t trap) {
   char buf[256];
 
@@ -209,7 +219,9 @@ uint32_t palmos_systrap(uint16_t trap) {
       if (refNumP) {
         uint16_t refNum = m68k_read_memory_16(refNumP);
         if (refNum > BASE_SYSLIBS && refNum < BASE_SYSLIBS+MAX_SYSLIBS) {
-          if (SysLibLoad(libType, libCreator, &refNum) == errNone) {
+          if (SysLibLoad(libType, libCreator, &refNum) == errNone && palmos_libtrap_mapped(refNum)) {
+            // The caller gets the library it asked for, whatever its variable held before.
+            m68k_write_memory_16(refNumP, refNum);
             m68k_set_reg(M68K_REG_D0, errNone);
             break;
           }

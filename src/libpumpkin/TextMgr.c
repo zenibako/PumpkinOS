@@ -334,11 +334,30 @@ Err TxtTransliterate(const Char *inSrcText, UInt16 inSrcLength, Char *outDstText
 }
 
 Err TxtConvertEncoding(Boolean newConversion, TxtConvertStateType *ioStateP, const Char *srcTextP, UInt16 *ioSrcBytes, CharEncodingType srcEncoding, Char *dstTextP, UInt16 *ioDstBytes, CharEncodingType dstEncoding, const Char *substitutionStr, UInt16 substitutionLen) {
-  debug(DEBUG_ERROR, PALMOS_MODULE, "TxtConvertEncoding not implemented");
+  UInt16 n;
+  Err err;
 
-  if (ioSrcBytes && ioDstBytes) *ioDstBytes = *ioSrcBytes;
+  // No real conversion yet: the bytes are copied as they are. That is exact when both
+  // encodings are the same; otherwise the caller is told it got a plain copy.
+  if (ioSrcBytes == NULL || ioDstBytes == NULL) return sysErrParamErr;
+  err = (srcEncoding == (dstEncoding & ~charEncodingDstBestFitFlag)) ? errNone : txtErrUnknownEncodingFallbackCopy;
+  if (err != errNone) debug(DEBUG_ERROR, PALMOS_MODULE, "TxtConvertEncoding from %d to %d not implemented, copying", srcEncoding, dstEncoding);
 
-  return errNone;
+  n = *ioSrcBytes;
+  if (dstTextP == NULL) {
+    // Only the size of the result is asked for.
+    *ioDstBytes = n;
+    return err;
+  }
+  if (n > *ioDstBytes) {
+    n = *ioDstBytes;
+    err = txtErrConvertOverflow;
+  }
+  if (n && srcTextP) MemMove(dstTextP, srcTextP, n);
+  *ioSrcBytes = n;
+  *ioDstBytes = n;
+
+  return err;
 }
 
 Boolean TxtWordBounds(const Char *inText, UInt32 inLength, UInt32 inOffset, UInt32 *outStart, UInt32 *outEnd) {

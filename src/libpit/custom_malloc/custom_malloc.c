@@ -118,17 +118,22 @@ void CustomFree(HEAP_INFO_t *pHeapInfo, void *p) {
   if (!pHeapInfo || !p) return;
 
   bd = p - sizeof(BD_t);
+
+  // Some apps corrupt the heap and leave bd->prev null. Such a block can't be
+  // unlinked from alloc_dll, and putting it on avail_dll as well would later cut
+  // other free blocks off that list, so it is left where it is (leaked).
+  if (bd->prev == NULL) {
+    debug(DEBUG_ERROR, "Heap", "CustomFree %p: damaged block descriptor, not freed", p);
+    return;
+  }
+
   pHeapInfo->allocSize -= sizeof(BD_t) + bd->blkSize;
   sys_memset(p, 0, bd->blkSize);
 
-  // XXX test bd->prev here: it seems some weird behavior in some apps
-  // corrupt the heap and cause bd->prev to be null
-  if (bd->prev) {
-    // remove from alloc_dll
-    bd->prev->next = bd->next;
-    if (bd->next != NULL) {
-      bd->next->prev = bd->prev;
-    }
+  // remove from alloc_dll
+  bd->prev->next = bd->next;
+  if (bd->next != NULL) {
+    bd->next->prev = bd->prev;
   }
 
   // add bd to avail_dll
